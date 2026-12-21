@@ -1,5 +1,5 @@
 import { createClient, SupabaseClient, User } from '@supabase/supabase-js';
-import { Group, GroupMember, Roommate } from '../types';
+import { ActivityLog, Group, Roommate } from '../types';
 
 export const getSupabaseConfig = () => {
   const url = (import.meta.env.VITE_SUPABASE_URL || '').trim();
@@ -51,7 +51,7 @@ export async function getCurrentUserProfile(user: User): Promise<Roommate | null
       id: user.id,
       name: user.user_metadata?.name || user.email?.split('@')[0] || 'Roomie',
       nickname: user.user_metadata?.nickname || 'Roomie',
-      avatar: user.user_metadata?.avatar || '😎',
+      avatar: user.user_metadata?.avatar || 'ðŸ˜Ž',
       upi_id: user.user_metadata?.upi_id || '',
       phone: user.user_metadata?.phone || '',
     };
@@ -289,7 +289,7 @@ export async function fetchGroupMembers(groupId: string): Promise<Roommate[]> {
       id: item.user_id,
       name: p?.name || 'Roomie',
       nickname: p?.nickname || 'Roomie',
-      avatar: p?.avatar || '😎',
+      avatar: p?.avatar || 'ðŸ˜Ž',
       upi_id: p?.upi_id || '',
       phone: p?.phone || '',
       role: item.role as 'ADMIN' | 'MEMBER',
@@ -451,4 +451,226 @@ export async function consolidateGroupLedger(
   }
 
   return { success: true, insertedCount: typeof data === 'number' ? data : carryForwards.length };
+}
+
+// ==========================================
+// ADMIN TRANSFER, DELETE FLAT & DELETE ACCOUNT
+// ==========================================
+
+export async function transferGroupAdmin(
+  groupId: string,
+  newAdminUserId: string
+): Promise<{ success: boolean; error?: string }> {
+  const supabase = getSupabaseClient();
+  if (!supabase) return { success: false, error: 'Database not connected' };
+
+  const { error } = await supabase.rpc('transfer_group_admin', {
+    target_group_id: groupId,
+    new_admin_user_id: newAdminUserId,
+  });
+
+  if (error) {
+    if (error.code === 'PGRST202' || error.message.includes('function')) {
+      return {
+        success: false,
+        error: 'Transfer Admin RPC is not installed yet. Please run supabase_lifecycle_patch.sql in Supabase SQL Editor.',
+      };
+    }
+    return { success: false, error: error.message };
+  }
+
+  return { success: true };
+}
+
+export async function deleteGroup(
+  groupId: string
+): Promise<{ success: boolean; error?: string }> {
+  const supabase = getSupabaseClient();
+  if (!supabase) return { success: false, error: 'Database not connected' };
+
+  const { error } = await supabase.rpc('delete_group', {
+    target_group_id: groupId,
+  });
+
+  if (error) {
+    if (error.code === 'PGRST202' || error.message.includes('function')) {
+      return {
+        success: false,
+        error: 'Delete Flat RPC is not installed yet. Please run supabase_lifecycle_patch.sql in Supabase SQL Editor.',
+      };
+    }
+    return { success: false, error: error.message };
+  }
+
+  return { success: true };
+}
+
+export async function deleteMyAccount(): Promise<{ success: boolean; error?: string }> {
+  const supabase = getSupabaseClient();
+  if (!supabase) return { success: false, error: 'Database not connected' };
+
+  const { data, error } = await supabase.functions.invoke('delete-account', {
+    method: 'POST',
+  });
+
+  if (error) {
+    // Attempt to unwrap JSON error payload returned by the Edge Function (400/500)
+    let message = error.message || 'Could not delete account.';
+    try {
+      const ctx = (error as any).context;
+      if (ctx && typeof ctx.json === 'function') {
+        const body = await ctx.json();
+        if (body?.error) message = body.error;
+      }
+    } catch {
+      // fall back to generic error.message
+    }
+    return { success: false, error: message };
+  }
+
+  if (data?.error) {
+    return { success: false, error: data.error };
+  }
+
+  return { success: true };
+}
+
+
+// ==========================================
+// ACTIVITY / AUDIT LOGS
+// ==========================================
+
+export async function fetchActivityLogs(
+  groupId: string,
+  limit = 100
+): Promise<ActivityLog[]> {
+  const supabase = getSupabaseClient();
+  if (!supabase) return [];
+
+  const { data, error } = await supabase
+    .from('activity_logs')
+    .select('id, group_id, actor_id, action, entity_type, summary, metadata, created_at')
+    .eq('group_id', groupId)
+    .order('created_at', { ascending: false })
+    .limit(limit);
+
+  if (error || !data) {
+    if (error && !error.message.includes('does not exist') && error.code !== 'PGRST205') {
+      console.warn('fetchActivityLogs notice:', error.message);
+    }
+    return [];
+  }
+
+  return data.map((row: any) => ({
+    id: row.id,
+    groupId: row.group_id,
+    actorId: row.actor_id,
+    action: row.action,
+    entityType: row.entity_type,
+    summary: row.summary,
+    metadata: row.metadata || {},
+    createdAt: row.created_at,
+  }));
+}
+
+// ==========================================
+// WEB PUSH SUBSCRIPTIONS & PREFERENCES
+// ==========================================
+
+export async function savePushSubscription(
+  userId: string,
+  sub: { endpoint: string; p256dh: string; auth: string }
+): Promise<{ success: boolean; error?: string }> {
+  const supabase = getSupabaseClient();
+  if (!supabase) return { success: false, error: 'Database not connected' };
+
+  const { error } = await supabase.from('push_subscriptions').upsert(
+    {
+      user_id: userId,
+      endpoint: sub.endpoint,
+      p256dh: sub.p256dh,
+      auth: sub.auth,
+      user_agent: typeof navigator !== 'undefined' ? navigator.userAgent.slice(0, 250) : null,
+      updated_at: new Date().toISOString(),
+    },
+    { onConflict: 'endpoint' }
+  );
+
+  if (error) {
+    return { success: false, error: error.message };
+  }
+  return { success: true };
+}
+
+export async function deletePushSubscription(
+  endpoint: string
+): Promise<{ success: boolean; error?: string }> {
+  const supabase = getSupabaseClient();
+  if (!supabase) return { success: false, error: 'Database not connected' };
+
+  const { error } = await supabase
+    .from('push_subscriptions')
+    .delete()
+    .eq('endpoint', endpoint);
+
+  if (error) {
+    return { success: false, error: error.message };
+  }
+  return { success: true };
+}
+
+export async function fetchNotificationPreferences(userId: string): Promise<{
+  paymentsEnabled: boolean;
+  approvalsEnabled: boolean;
+  expensesEnabled: boolean;
+}> {
+  const defaults = {
+    paymentsEnabled: true,
+    approvalsEnabled: true,
+    expensesEnabled: true,
+  };
+  const supabase = getSupabaseClient();
+  if (!supabase) return defaults;
+
+  const { data, error } = await supabase
+    .from('notification_preferences')
+    .select('payments_enabled, approvals_enabled, expenses_enabled')
+    .eq('user_id', userId)
+    .maybeSingle();
+
+  if (error || !data) return defaults;
+
+  return {
+    paymentsEnabled: data.payments_enabled ?? true,
+    approvalsEnabled: data.approvals_enabled ?? true,
+    expensesEnabled: data.expenses_enabled ?? true,
+  };
+}
+
+export async function saveNotificationPreferences(
+  userId: string,
+  prefs: {
+    paymentsEnabled: boolean;
+    approvalsEnabled: boolean;
+    expensesEnabled: boolean;
+  }
+): Promise<{ success: boolean; error?: string }> {
+  const supabase = getSupabaseClient();
+  if (!supabase) return { success: false, error: 'Database not connected' };
+
+  const { error } = await supabase.from('notification_preferences').upsert(
+    {
+      user_id: userId,
+      payments_enabled: prefs.paymentsEnabled,
+      approvals_enabled: prefs.approvalsEnabled,
+      expenses_enabled: prefs.expensesEnabled,
+      updated_at: new Date().toISOString(),
+    },
+    { onConflict: 'user_id' }
+  );
+
+  if (error) {
+    return { success: false, error: error.message };
+  }
+  return { success: true };
 }

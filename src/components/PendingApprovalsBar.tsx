@@ -1,6 +1,6 @@
 import React from 'react';
 import { Settlement, Roommate } from '../types';
-import { Check, X, Clock, AlertCircle } from 'lucide-react';
+import { Check, X, Clock } from 'lucide-react';
 import confetti from 'canvas-confetti';
 
 interface PendingApprovalsBarProps {
@@ -95,7 +95,7 @@ export const PendingApprovalsBar: React.FC<PendingApprovalsBarProps> = ({
                     origin: { y: 0.7 },
                     colors: ['#3B82F6', '#10B981', '#F59E0B'],
                   });
-                  onApproveMember && onApproveMember(m.id);
+                  onApproveMember?.(m.id);
                 }}
                 className="flex-1 sm:flex-initial flex items-center justify-center gap-1 px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black transition-all shadow-md shadow-emerald-500/20 active:scale-95"
                 title="Approve roommate to join flat"

@@ -19,17 +19,19 @@ export const HeroDuesBanner: React.FC<HeroDuesBannerProps> = ({
 }) => {
   const net = balance?.netBalance || 0;
 
-  // Pick meme quote based on net balance
+  // Deterministically pick meme quote based on user & balance (pure during render)
   const memeQuote = useMemo(() => {
+    const seed = (activeUser?.id || '').split('').reduce((sum, ch) => sum + ch.charCodeAt(0), 0);
+    const idx = seed + Math.abs(Math.round(net));
     if (net < -0.05) {
       const list = TELUGU_MEME_QUOTES.youOwe;
-      return list[Math.floor(Math.random() * list.length)];
+      return list[idx % list.length];
     } else if (net > 0.05) {
       const list = TELUGU_MEME_QUOTES.youAreOwed;
-      return list[Math.floor(Math.random() * list.length)];
+      return list[idx % list.length];
     } else {
       const list = TELUGU_MEME_QUOTES.zeroBalance;
-      return list[Math.floor(Math.random() * list.length)];
+      return list[idx % list.length];
     }
   }, [net, activeUser?.id]);
 

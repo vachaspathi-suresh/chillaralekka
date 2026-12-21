@@ -7,11 +7,14 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
 function getCorsHeaders(req: Request): Record<string, string> {
   const allowedEnv = Deno.env.get("ALLOWED_ORIGIN")?.trim();
-  const reqOrigin = req.headers.get("Origin") || "";
+  const reqOrigin = (req.headers.get("Origin") || "").trim().replace(/\/+$/, "");
 
   let allowOrigin = "*";
   if (allowedEnv) {
-    const allowedList = allowedEnv.split(",").map((o) => o.trim()).filter(Boolean);
+    const allowedList = allowedEnv
+      .split(",")
+      .map((o) => o.trim().replace(/\/+$/, ""))
+      .filter(Boolean);
     allowOrigin = allowedList.includes(reqOrigin) ? reqOrigin : allowedList[0];
   }
 
@@ -71,7 +74,41 @@ serve(async (req: Request) => {
       );
     }
 
-    // 3. Retrieve Server-Side Secret Key
+    // 3. Enforce Per-User Rate Limit (21 scans per 24 hours) with inline pruning
+    const DAILY_SCAN_LIMIT = 21;
+    const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
+    if (supabaseUrl && serviceRoleKey) {
+      const adminClient = createClient(supabaseUrl, serviceRoleKey, {
+        auth: { autoRefreshToken: false, persistSession: false },
+      });
+
+      const since24h = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+      const { count, error: countErr } = await adminClient
+        .from("ocr_usage_logs")
+        .select("id", { count: "exact", head: true })
+        .eq("user_id", user.id)
+        .gte("created_at", since24h);
+
+      // Fail-open only if the table hasn't been migrated yet (avoids breaking existing prod)
+      if (!countErr && typeof count === "number" && count >= DAILY_SCAN_LIMIT) {
+        return new Response(
+          JSON.stringify({
+            error: `Daily scan limit reached (${DAILY_SCAN_LIMIT} scans per 24 hours). You can paste order text later or add the bill manually.`,
+          }),
+          { status: 429, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+
+      if (!countErr) {
+        await adminClient.from("ocr_usage_logs").insert({ user_id: user.id });
+
+        // Inline cleanup (no cron needed): prune logs older than 7 days
+        const cutoff7d = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
+        await adminClient.from("ocr_usage_logs").delete().lt("created_at", cutoff7d);
+      }
+    }
+
+    // 4. Retrieve Server-Side Secret Key
     const geminiApiKey = Deno.env.get("GEMINI_API_KEY");
     if (!geminiApiKey) {
       console.error("[parse-receipt] GEMINI_API_KEY secret is not set!");

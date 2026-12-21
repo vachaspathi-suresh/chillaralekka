@@ -1,10 +1,11 @@
 import React from 'react';
 import { Group, Roommate } from '../types';
-import { Settings, Share2, Sparkles, ChevronDown, Users } from 'lucide-react';
+import { Settings, Share2, ChevronDown } from 'lucide-react';
 
 interface HeaderProps {
   currentUser: Roommate;
   currentGroup: Group;
+  isAdmin?: boolean;
   onOpenSettings: () => void;
   onOpenInvite: () => void;
   onSwitchGroup: () => void;
@@ -13,11 +14,12 @@ interface HeaderProps {
 export const Header: React.FC<HeaderProps> = ({
   currentUser,
   currentGroup,
+  isAdmin: isAdminProp,
   onOpenSettings,
   onOpenInvite,
   onSwitchGroup,
 }) => {
-  const isAdmin = Boolean(currentGroup?.created_by && currentGroup.created_by === currentUser?.id);
+  const isAdmin = isAdminProp ?? Boolean(currentGroup?.created_by && currentGroup.created_by === currentUser?.id);
 
   return (
     <header className="sticky top-0 z-40 w-full glass-panel border-b border-white/10 px-3 py-2.5 sm:px-4 sm:py-3">
@@ -69,6 +71,7 @@ export const Header: React.FC<HeaderProps> = ({
             onClick={onOpenSettings}
             className="flex items-center gap-1.5 p-1.5 sm:px-2.5 sm:py-1.5 rounded-xl bg-slate-800/80 hover:bg-slate-750 border border-white/10 text-xs font-semibold text-slate-200 transition-all shadow-sm active:scale-95"
             title="Profile & Settings"
+            aria-label="Open profile and settings"
           >
             <span className="text-sm sm:text-base">{currentUser.avatar || '😎'}</span>
             <span className="font-bold text-white hidden sm:block truncate max-w-[80px]">

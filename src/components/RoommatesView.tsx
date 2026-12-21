@@ -1,7 +1,8 @@
 import React from 'react';
 import { Group, Roommate, Settlement } from '../types';
 import { RoommateBalance, getMemberUnsettledStatus } from '../utils/debtCalculator';
-import { Share2, Trash2, Phone, CreditCard, Shield, Users, Sparkles, Lock, CheckCircle2 } from 'lucide-react';
+import { Share2, Trash2, Phone, CreditCard, Lock } from 'lucide-react';
+import { useFeedback } from './feedbackContext';
 
 interface RoommatesViewProps {
   currentGroup: Group;
@@ -24,6 +25,7 @@ export const RoommatesView: React.FC<RoommatesViewProps> = ({
   onOpenInviteModal,
   onRemoveMember,
 }) => {
+  const { toast } = useFeedback();
   const isAdmin = isAdminProp ?? Boolean(currentGroup?.created_by && currentGroup.created_by === currentUser?.id);
 
   return (
@@ -130,8 +132,9 @@ export const RoommatesView: React.FC<RoommatesViewProps> = ({
                       ) : (
                         <button
                           onClick={() =>
-                            alert(
-                              `Cannot remove ${r.name} from flat!\n\n${debtStatus.reason}`
+                            toast.warning(
+                              debtStatus.reason || 'Settle all dues first.',
+                              `Cannot remove ${r.name}`
                             )
                           }
                           className="p-1.5 rounded-lg text-amber-400/80 hover:text-amber-300 hover:bg-amber-500/10 transition-all text-xs flex items-center gap-1"

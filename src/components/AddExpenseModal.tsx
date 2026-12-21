@@ -1,7 +1,9 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useMemo } from 'react';
 import { Roommate, Expense, SplitType } from '../types';
 import { CATEGORIES } from '../data/categories';
 import { sanitizeText, sanitizeNote, validateExpenseData } from '../utils/security';
+import { getTodayIsoDate } from '../utils/format';
+import { useEscapeKey } from '../hooks/useEscapeKey';
 import {
   X,
   IndianRupee,
@@ -13,7 +15,6 @@ import {
   CheckCircle2,
   RotateCcw,
   Camera,
-  Receipt,
 } from 'lucide-react';
 
 interface AddExpenseModalProps {
@@ -35,70 +36,31 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
   onOpenReceiptScanner,
   initialExpense,
 }) => {
-  const [title, setTitle] = useState('');
-  const [amount, setAmount] = useState('');
-  const [category, setCategory] = useState('groceries');
-  const [paidBy, setPaidBy] = useState(activeUserId || roommates[0]?.id || '');
-  const [splitAmong, setSplitAmong] = useState<string[]>(roommates.map((r) => r.id));
-  const [splitType, setSplitType] = useState<SplitType>('EQUAL');
-  const [exactAmounts, setExactAmounts] = useState<Record<string, string>>({});
-  const [date, setDate] = useState(new Date().toISOString().split('T')[0]);
-  const [note, setNote] = useState('');
+  const [title, setTitle] = useState(() => initialExpense?.title ?? '');
+  const [amount, setAmount] = useState(() =>
+    initialExpense ? initialExpense.amount.toString() : ''
+  );
+  const [category, setCategory] = useState(() => initialExpense?.category ?? 'groceries');
+  const [paidBy, setPaidBy] = useState(
+    () => initialExpense?.paidBy || activeUserId || roommates[0]?.id || ''
+  );
+  const [splitAmong, setSplitAmong] = useState<string[]>(
+    () => initialExpense?.splitAmong ?? roommates.map((r) => r.id)
+  );
+  const [splitType, setSplitType] = useState<SplitType>(() => initialExpense?.splitType ?? 'EQUAL');
+  const [exactAmounts, setExactAmounts] = useState<Record<string, string>>(() => {
+    if (!initialExpense?.exactAmounts) return {};
+    const map: Record<string, string> = {};
+    Object.entries(initialExpense.exactAmounts).forEach(([k, v]) => {
+      map[k] = v.toString();
+    });
+    return map;
+  });
+  const [date, setDate] = useState(() => initialExpense?.date ?? getTodayIsoDate());
+  const [note, setNote] = useState(() => initialExpense?.note ?? '');
   const [validationError, setValidationError] = useState<string | null>(null);
 
-  // Keep latest roommates accessible without re-running the form-reset effect on Realtime updates
-  const roommatesRef = useRef(roommates);
-  useEffect(() => {
-    roommatesRef.current = roommates;
-  }, [roommates]);
-
-  // Track which modal session was initialized so Realtime updates don't wipe user input
-  const wasOpenRef = useRef(false);
-  const lastInitialExpenseIdRef = useRef<string | null>(null);
-
-  // Initialize form defaults only when modal opens or switches to a different expense
-  useEffect(() => {
-    const opening = isOpen && !wasOpenRef.current;
-    const targetExpenseId = initialExpense?.id ?? null;
-    const switchedExpense = isOpen && targetExpenseId !== lastInitialExpenseIdRef.current;
-
-    if (opening || switchedExpense) {
-      if (initialExpense) {
-        setTitle(initialExpense.title);
-        setAmount(initialExpense.amount.toString());
-        setCategory(initialExpense.category);
-        setPaidBy(initialExpense.paidBy);
-        setSplitAmong(initialExpense.splitAmong);
-        setSplitType(initialExpense.splitType);
-        setDate(initialExpense.date);
-        setNote(initialExpense.note || '');
-        if (initialExpense.exactAmounts) {
-          const map: Record<string, string> = {};
-          Object.entries(initialExpense.exactAmounts).forEach(([k, v]) => {
-            map[k] = v.toString();
-          });
-          setExactAmounts(map);
-        } else {
-          setExactAmounts({});
-        }
-      } else {
-        const currentRoommates = roommatesRef.current;
-        setTitle('');
-        setAmount('');
-        setCategory('groceries');
-        setPaidBy(activeUserId || currentRoommates[0]?.id || '');
-        setSplitAmong(currentRoommates.map((r) => r.id));
-        setSplitType('EQUAL');
-        setExactAmounts({});
-        setDate(new Date().toISOString().split('T')[0]);
-        setNote('');
-      }
-      setValidationError(null);
-    }
-
-    wasOpenRef.current = isOpen;
-    lastInitialExpenseIdRef.current = targetExpenseId;
-  }, [isOpen, initialExpense, activeUserId]);
+  useEscapeKey(isOpen, onClose);
 
   const numAmount = parseFloat(amount) || 0;
 
@@ -269,8 +231,17 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/80 backdrop-blur-md overflow-y-auto">
-      <div className="relative w-full max-w-lg rounded-3xl glass-panel border border-white/10 shadow-2xl overflow-hidden my-auto animate-in fade-in zoom-in-95 duration-200">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/80 backdrop-blur-md overflow-y-auto"
+      role="dialog"
+      aria-modal="true"
+      aria-label={initialExpense ? 'Edit Expense' : 'Add Expense'}
+      onClick={onClose}
+    >
+      <div
+        className="relative w-full max-w-lg rounded-3xl glass-panel border border-white/10 shadow-2xl overflow-hidden my-auto animate-in fade-in zoom-in-95 duration-200"
+        onClick={(e) => e.stopPropagation()}
+      >
         {/* Header */}
         <div className="flex items-center justify-between px-4 py-3.5 sm:px-6 sm:py-4 border-b border-white/10 bg-slate-900/60">
           <div>
@@ -284,7 +255,9 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
             </p>
           </div>
           <button
+            type="button"
             onClick={onClose}
+            aria-label="Close expense modal"
             className="p-1.5 rounded-full bg-slate-800/80 hover:bg-slate-700 text-slate-400 hover:text-white transition-colors"
           >
             <X className="w-5 h-5" />

@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { getSupabaseClient } from '../lib/supabase';
 import { sanitizeText, sanitizeUpiId, sanitizePhone } from '../utils/security';
-import { Mail, Lock, User, Phone, CreditCard, Sparkles, AlertCircle, ArrowRight } from 'lucide-react';
+import { Mail, Lock, User, Phone, CreditCard, Sparkles, AlertCircle, CheckCircle2, ArrowRight, ArrowLeft } from 'lucide-react';
 
 interface AuthScreenProps {
   onSuccess: () => void;
@@ -10,6 +10,7 @@ interface AuthScreenProps {
 
 export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, pendingInviteCode }) => {
   const [isSignUp, setIsSignUp] = useState(false);
+  const [isForgotPassword, setIsForgotPassword] = useState(false);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [name, setName] = useState('');
@@ -19,12 +20,14 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, pendingInvite
   const [avatar, setAvatar] = useState('😎');
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
   const avatars = ['😎', '👑', '🪙', '🍗', '☕', '🧠', '🦁', '🚀', '🔥', '🕶️'];
 
   const handleAuth = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
+    setSuccessMsg(null);
     setLoading(true);
 
     const supabase = getSupabaseClient();
@@ -35,7 +38,21 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, pendingInvite
     }
 
     try {
-      if (isSignUp) {
+      if (isForgotPassword) {
+        const cleanEmail = email.trim().toLowerCase();
+        if (!cleanEmail) {
+          setErrorMsg('Please enter your email address.');
+          setLoading(false);
+          return;
+        }
+        const { error } = await supabase.auth.resetPasswordForEmail(cleanEmail, {
+          redirectTo: window.location.origin,
+        });
+        if (error) throw error;
+        setSuccessMsg(
+          'Password reset link sent! Check your email inbox (and spam folder) to set a new password.'
+        );
+      } else if (isSignUp) {
         const cleanName = sanitizeText(name, 50);
         if (!cleanName) {
           setErrorMsg('Please enter a valid name.');
@@ -64,7 +81,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, pendingInvite
           onSuccess();
         } else {
           // If Supabase has email confirmation enabled
-          setErrorMsg('Account created! Please check your email to confirm, or if email confirmation is disabled, log in now.');
+          setSuccessMsg('Account created! Please check your email to confirm, or log in now if email confirmation is disabled.');
           setIsSignUp(false);
         }
       } else {
@@ -107,32 +124,54 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, pendingInvite
         </div>
 
         {/* Tab switch */}
-        <div className="flex p-1 rounded-2xl bg-slate-900 border border-white/10">
-          <button
-            type="button"
-            onClick={() => {
-              setIsSignUp(false);
-              setErrorMsg(null);
-            }}
-            className={`flex-1 py-2 text-xs font-bold rounded-xl transition-all ${
-              !isSignUp ? 'bg-amber-500 text-slate-950 shadow-md' : 'text-slate-400 hover:text-white'
-            }`}
-          >
-            Log In
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setIsSignUp(true);
-              setErrorMsg(null);
-            }}
-            className={`flex-1 py-2 text-xs font-bold rounded-xl transition-all ${
-              isSignUp ? 'bg-amber-500 text-slate-950 shadow-md' : 'text-slate-400 hover:text-white'
-            }`}
-          >
-            Create Account
-          </button>
-        </div>
+        {!isForgotPassword ? (
+          <div className="flex p-1 rounded-2xl bg-slate-900 border border-white/10">
+            <button
+              type="button"
+              onClick={() => {
+                setIsSignUp(false);
+                setErrorMsg(null);
+                setSuccessMsg(null);
+              }}
+              className={`flex-1 py-2 text-xs font-bold rounded-xl transition-all ${
+                !isSignUp ? 'bg-amber-500 text-slate-950 shadow-md' : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              Log In
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setIsSignUp(true);
+                setErrorMsg(null);
+                setSuccessMsg(null);
+              }}
+              className={`flex-1 py-2 text-xs font-bold rounded-xl transition-all ${
+                isSignUp ? 'bg-amber-500 text-slate-950 shadow-md' : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              Create Account
+            </button>
+          </div>
+        ) : (
+          <div className="flex items-center justify-between px-1">
+            <button
+              type="button"
+              onClick={() => {
+                setIsForgotPassword(false);
+                setErrorMsg(null);
+                setSuccessMsg(null);
+              }}
+              className="flex items-center gap-1.5 text-xs font-bold text-slate-400 hover:text-white transition-colors"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>Back to Log In</span>
+            </button>
+            <span className="text-[11px] font-bold text-amber-400 uppercase tracking-wider">
+              Reset Password
+            </span>
+          </div>
+        )}
 
         {errorMsg && (
           <div className="p-3 rounded-2xl bg-rose-500/15 border border-rose-500/30 text-rose-300 text-xs flex items-start gap-2">
@@ -141,8 +180,15 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, pendingInvite
           </div>
         )}
 
+        {successMsg && (
+          <div className="p-3 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-200 text-xs flex items-start gap-2">
+            <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-400" />
+            <span>{successMsg}</span>
+          </div>
+        )}
+
         <form onSubmit={handleAuth} className="space-y-3.5">
-          {isSignUp && (
+          {!isForgotPassword && isSignUp && (
             <>
               {/* Avatar Selector */}
               <div>
@@ -220,25 +266,42 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, pendingInvite
           </div>
 
           {/* Password */}
-          <div>
-            <label className="block text-[11px] font-bold text-slate-400 uppercase mb-1">
-              Password *
-            </label>
-            <div className="relative">
-              <Lock className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="password"
-                required
-                minLength={6}
-                placeholder="••••••••"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                className="w-full pl-9 pr-3 py-2.5 rounded-xl bg-slate-900 border border-white/10 text-xs text-white focus:outline-none focus:border-amber-400"
-              />
+          {!isForgotPassword && (
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <label className="block text-[11px] font-bold text-slate-400 uppercase">
+                  Password *
+                </label>
+                {!isSignUp && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsForgotPassword(true);
+                      setErrorMsg(null);
+                      setSuccessMsg(null);
+                    }}
+                    className="text-[11px] font-semibold text-amber-400 hover:text-amber-300 transition-colors"
+                  >
+                    Forgot password?
+                  </button>
+                )}
+              </div>
+              <div className="relative">
+                <Lock className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  placeholder="••••••••"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  className="w-full pl-9 pr-3 py-2.5 rounded-xl bg-slate-900 border border-white/10 text-xs text-white focus:outline-none focus:border-amber-400"
+                />
+              </div>
             </div>
-          </div>
+          )}
 
-          {isSignUp && (
+          {!isForgotPassword && isSignUp && (
             <>
               {/* UPI ID */}
               <div>
@@ -281,7 +344,15 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, pendingInvite
             disabled={loading}
             className="w-full py-3 px-4 rounded-xl bg-gradient-to-r from-amber-500 to-yellow-400 hover:from-amber-400 hover:to-yellow-300 disabled:opacity-50 text-slate-950 text-xs font-black shadow-lg shadow-amber-500/20 active:scale-95 transition-all flex items-center justify-center gap-2 mt-4"
           >
-            <span>{loading ? 'Please wait...' : isSignUp ? 'Create Account & Join' : 'Log In to ChillaraLekka'}</span>
+            <span>
+              {loading
+                ? 'Please wait...'
+                : isForgotPassword
+                ? 'Send Password Reset Link'
+                : isSignUp
+                ? 'Create Account & Join'
+                : 'Log In to ChillaraLekka'}
+            </span>
             <ArrowRight className="w-4 h-4" />
           </button>
         </form>

@@ -79,3 +79,20 @@ export interface SimplifiedDebt {
   to: string; // Receiver ID
   amount: number;
 }
+
+export interface ActivityLog {
+  id: string;
+  groupId: string;
+  actorId: string | null;
+  action: string;
+  entityType: string;
+  summary: string;
+  metadata?: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface NotificationPreferences {
+  paymentsEnabled: boolean;
+  approvalsEnabled: boolean;
+  expensesEnabled: boolean;
+}

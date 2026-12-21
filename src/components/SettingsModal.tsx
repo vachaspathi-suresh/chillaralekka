@@ -1,14 +1,19 @@
 import React, { useState } from 'react';
 import { Group, Roommate, Settlement, SimplifiedDebt } from '../types';
-import { updateProfile } from '../lib/supabase';
+import { getSupabaseClient, updateProfile } from '../lib/supabase';
 import { RoommateBalance, getMemberUnsettledStatus, isLedgerFullySettled } from '../utils/debtCalculator';
 import { sanitizeText, sanitizeUpiId, sanitizePhone } from '../utils/security';
-import { User, Shield, Trash2, LogOut, X, Sparkles, Check, Share2, Plus, Users, Lock, AlertCircle, RotateCcw } from 'lucide-react';
+import { formatINR } from '../utils/format';
+import { User, Shield, Trash2, LogOut, X, Sparkles, Check, Share2, Plus, Lock, RotateCcw, Crown, KeyRound } from 'lucide-react';
+import { useFeedback } from './feedbackContext';
+import { useEscapeKey } from '../hooks/useEscapeKey';
+import { NotificationSettingsSection } from './NotificationSettingsSection';
 
 interface SettingsModalProps {
   isOpen: boolean;
   onClose: () => void;
   currentUser: Roommate;
+  currentUserEmail?: string;
   currentGroup: Group;
   isAdmin?: boolean;
   members: Roommate[];
@@ -25,12 +30,16 @@ interface SettingsModalProps {
   onLeaveGroup: () => void;
   onResetLedger: () => Promise<void>;
   onConsolidateLedger: () => Promise<void>;
+  onTransferAdmin: (newAdminUserId: string) => Promise<void>;
+  onDeleteFlat: () => Promise<void>;
+  onDeleteAccount: () => Promise<void>;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   isOpen,
   onClose,
   currentUser,
+  currentUserEmail,
   currentGroup,
   isAdmin: isAdminProp,
   members,
@@ -39,7 +48,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   simplifiedDebts,
   totalExpensesCount,
   onUpdateCurrentUser,
-  onRefreshGroupMembers,
   onOpenInviteModal,
   onSignOut,
   onOpenCreateOrJoinGroup,
@@ -47,7 +55,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onLeaveGroup,
   onResetLedger,
   onConsolidateLedger,
+  onTransferAdmin,
+  onDeleteFlat,
+  onDeleteAccount,
 }) => {
+  const { toast, confirmDialog } = useFeedback();
   const [activeTab, setActiveTab] = useState<'PROFILE' | 'FLAT'>('PROFILE');
 
   // Profile form state
@@ -60,6 +72,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [saving, setSaving] = useState(false);
   const [isResetting, setIsResetting] = useState(false);
   const [isConsolidating, setIsConsolidating] = useState(false);
+  const [selectedNewAdmin, setSelectedNewAdmin] = useState('');
+  const [isTransferring, setIsTransferring] = useState(false);
+  const [isDeletingFlat, setIsDeletingFlat] = useState(false);
+  const [isDeletingAccount, setIsDeletingAccount] = useState(false);
+  const [showChangePassword, setShowChangePassword] = useState(false);
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmNewPassword, setConfirmNewPassword] = useState('');
+  const [changingPassword, setChangingPassword] = useState(false);
+
+  useEscapeKey(isOpen, onClose);
 
   if (!isOpen) return null;
 
@@ -67,32 +90,40 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const isAdmin = isAdminProp ?? currentGroup.created_by === currentUser.id;
   const currentUserDebtStatus = getMemberUnsettledStatus(currentUser.id, balances, settlements);
   const fullySettled = isLedgerFullySettled(balances, settlements);
+  const otherApprovedMembers = members.filter((m) => m.id !== currentUser.id);
+  const isMultiMemberAdmin = isAdmin && otherApprovedMembers.length > 0;
+  const effectiveNewAdminId =
+    selectedNewAdmin && otherApprovedMembers.some((m) => m.id === selectedNewAdmin)
+      ? selectedNewAdmin
+      : otherApprovedMembers[0]?.id || '';
 
   const handleResetLedgerClick = async () => {
     if (!fullySettled) {
-      alert('All balances must be settled (₹0 dues) before resetting the ledger.');
+      toast.warning('All balances must be settled (₹0 dues) before resetting the ledger.');
       return;
     }
-    if (
-      confirm(
-        `⚠️ Are you sure you want to Clean Slate "${currentGroup.name}"?\n\nThis will permanently delete all ${totalExpensesCount} past bills and ${settlements.length} settlements.\nEveryone's balance will start fresh at ₹0.\n\nThis action cannot be undone!`
-      )
-    ) {
-      setIsResetting(true);
-      try {
-        await onResetLedger();
-        onClose();
-      } catch (err: any) {
-        alert(err.message || 'Failed to reset ledger');
-      } finally {
-        setIsResetting(false);
-      }
+    const ok = await confirmDialog({
+      title: `Clean Slate "${currentGroup.name}"?`,
+      message: `This will permanently delete all ${totalExpensesCount} past bills and ${settlements.length} settlements.\nEveryone's balance will start fresh at ₹0.\n\nThis action cannot be undone.`,
+      confirmLabel: 'Reset to ₹0',
+      tone: 'danger',
+    });
+    if (!ok) return;
+
+    setIsResetting(true);
+    try {
+      await onResetLedger();
+      onClose();
+    } catch (err: any) {
+      toast.error(err.message || 'Failed to reset ledger.');
+    } finally {
+      setIsResetting(false);
     }
   };
 
   const handleConsolidateClick = async () => {
     if (totalExpensesCount === 0) {
-      alert('There are no expenses to consolidate.');
+      toast.info('There are no expenses to consolidate.');
       return;
     }
 
@@ -107,20 +138,104 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             .join('\n')
         : '• All dues are currently ₹0 (Clean Slate)';
 
-    if (
-      confirm(
-        `📦 Consolidate Flat Ledger for "${currentGroup.name}"?\n\nThis will archive/delete all ${totalExpensesCount} old bills and ${settlements.length} settlements, and create opening balance carry-forward entries so everyone's net balance stays identical:\n\n${debtSummary}\n\nProceed?`
-      )
-    ) {
-      setIsConsolidating(true);
-      try {
-        await onConsolidateLedger();
-        onClose();
-      } catch (err: any) {
-        alert(err.message || 'Failed to consolidate ledger');
-      } finally {
-        setIsConsolidating(false);
-      }
+    const ok = await confirmDialog({
+      title: `Consolidate "${currentGroup.name}"?`,
+      message: `This will archive/delete all ${totalExpensesCount} old bills and ${settlements.length} settlements, and create opening balance carry-forward entries so everyone's net balance stays identical:\n\n${debtSummary}`,
+      confirmLabel: 'Consolidate Ledger',
+      tone: 'amber',
+    });
+    if (!ok) return;
+
+    setIsConsolidating(true);
+    try {
+      await onConsolidateLedger();
+      onClose();
+    } catch (err: any) {
+      toast.error(err.message || 'Failed to consolidate ledger.');
+    } finally {
+      setIsConsolidating(false);
+    }
+  };
+
+  const handleTransferAdminClick = async () => {
+    const targetMember = otherApprovedMembers.find((m) => m.id === effectiveNewAdminId);
+    if (!targetMember) {
+      toast.warning('Select a flatmate to transfer admin rights to.');
+      return;
+    }
+
+    const ok = await confirmDialog({
+      title: 'Transfer Flat Admin Rights?',
+      message: `Make ${targetMember.name} the new Admin of "${currentGroup.name}"?\n\nYou will become a regular Member and lose admin controls (member approvals, ledger reset, and deleting the flat).`,
+      confirmLabel: `Make ${targetMember.name} Admin`,
+      tone: 'amber',
+    });
+    if (!ok) return;
+
+    setIsTransferring(true);
+    try {
+      await onTransferAdmin(targetMember.id);
+      onClose();
+    } catch (err: any) {
+      toast.error(err.message || 'Failed to transfer admin rights.');
+    } finally {
+      setIsTransferring(false);
+    }
+  };
+
+  const handleDeleteFlatClick = async () => {
+    if (!fullySettled) {
+      toast.warning('All balances must be settled (₹0 dues) and no pending settlements can exist before deleting the flat.');
+      return;
+    }
+
+    const ok = await confirmDialog({
+      title: `Delete "${currentGroup.name}"?`,
+      message: `This permanently deletes this flat, all ${members.length} memberships, ${totalExpensesCount} bills, and ${settlements.length} settlements.\n\nThis action cannot be undone.`,
+      confirmLabel: 'Delete Flat Permanently',
+      tone: 'danger',
+      requireTypedText: currentGroup.name,
+    });
+    if (!ok) return;
+
+    setIsDeletingFlat(true);
+    try {
+      await onDeleteFlat();
+      onClose();
+    } catch (err: any) {
+      toast.error(err.message || 'Failed to delete flat.');
+    } finally {
+      setIsDeletingFlat(false);
+    }
+  };
+
+  const handleDeleteAccountClick = async () => {
+    if (isMultiMemberAdmin) {
+      toast.warning(`Transfer admin rights in "${currentGroup.name}" to another flatmate before deleting your account.`);
+      return;
+    }
+    if (!currentUserDebtStatus.canLeave) {
+      toast.warning(currentUserDebtStatus.reason || 'Settle all dues before deleting your account.');
+      return;
+    }
+
+    const ok = await confirmDialog({
+      title: 'Delete Your Account Permanently?',
+      message: 'This permanently deletes your ChillaraLekka login and profile. The server will also verify you have ₹0 dues, no pending payments, and are not admin of any multi-member flat.\n\nThis cannot be undone.',
+      confirmLabel: 'Delete My Account',
+      tone: 'danger',
+      requireTypedText: 'DELETE',
+    });
+    if (!ok) return;
+
+    setIsDeletingAccount(true);
+    try {
+      await onDeleteAccount();
+      onClose();
+    } catch (err: any) {
+      toast.error(err.message || 'Failed to delete account.');
+    } finally {
+      setIsDeletingAccount(false);
     }
   };
 
@@ -145,15 +260,84 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   };
 
+  const handleChangePassword = async () => {
+    if (!currentPassword) {
+      toast.warning('Please enter your current password.');
+      return;
+    }
+    if (newPassword.length < 6) {
+      toast.warning('New password must be at least 6 characters long.');
+      return;
+    }
+    if (newPassword !== confirmNewPassword) {
+      toast.warning('New passwords do not match.');
+      return;
+    }
+    if (newPassword === currentPassword) {
+      toast.warning('Choose a new password different from your current one.');
+      return;
+    }
+
+    const supabase = getSupabaseClient();
+    if (!supabase || !currentUserEmail) {
+      toast.error('Unable to verify your account email right now.');
+      return;
+    }
+
+    setChangingPassword(true);
+    try {
+      const { error: verifyErr } = await supabase.auth.signInWithPassword({
+        email: currentUserEmail,
+        password: currentPassword,
+      });
+      if (verifyErr) {
+        toast.error('Current password is incorrect.');
+        return;
+      }
+
+      const { error: updateErr } = await supabase.auth.updateUser({
+        password: newPassword,
+      });
+      if (updateErr) {
+        toast.error(updateErr.message || 'Could not update password.');
+        return;
+      }
+
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmNewPassword('');
+      setShowChangePassword(false);
+      toast.success('Password updated successfully!');
+    } catch (err: any) {
+      toast.error(err.message || 'Failed to change password.');
+    } finally {
+      setChangingPassword(false);
+    }
+  };
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-md overflow-y-auto animate-in fade-in">
-      <div className="w-full max-w-md rounded-3xl glass-panel border border-white/10 p-5 sm:p-6 space-y-5 shadow-2xl my-auto">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-md overflow-y-auto animate-in fade-in"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Settings and Profile"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-md rounded-3xl glass-panel border border-white/10 p-5 sm:p-6 space-y-5 shadow-2xl my-auto"
+        onClick={(e) => e.stopPropagation()}
+      >
         {/* Top Header */}
         <div className="flex items-center justify-between border-b border-white/10 pb-3">
           <div className="flex items-center gap-2">
             <h3 className="text-sm font-bold text-white">Settings & Profile</h3>
           </div>
-          <button onClick={onClose} className="p-1 text-slate-400 hover:text-white">
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close settings modal"
+            className="p-1 text-slate-400 hover:text-white"
+          >
             <X className="w-4 h-4" />
           </button>
         </div>
@@ -271,6 +455,104 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <span>{savedSuccess ? 'Profile Saved!' : saving ? 'Saving...' : 'Save Profile Changes'}</span>
               </button>
             </div>
+
+            {/* Security: Change Password */}
+            <div className="pt-3 mt-2 border-t border-white/10 space-y-2.5">
+              <button
+                type="button"
+                onClick={() => setShowChangePassword((prev) => !prev)}
+                className="w-full py-2.5 px-3 rounded-xl bg-slate-900 hover:bg-slate-800 border border-white/10 text-xs text-slate-200 font-bold flex items-center justify-between transition-all"
+              >
+                <span className="flex items-center gap-2">
+                  <KeyRound className="w-3.5 h-3.5 text-amber-400" />
+                  <span>Change Password</span>
+                </span>
+                <span className="text-[10px] text-slate-400">
+                  {showChangePassword ? 'Hide' : 'Update'}
+                </span>
+              </button>
+
+              {showChangePassword && (
+                <div className="p-3.5 rounded-2xl bg-slate-900/80 border border-white/10 space-y-2.5">
+                  <div>
+                    <label className="block text-[10px] font-bold text-slate-400 uppercase mb-1">
+                      Current Password
+                    </label>
+                    <input
+                      type="password"
+                      value={currentPassword}
+                      onChange={(e) => setCurrentPassword(e.target.value)}
+                      placeholder="Enter current password"
+                      className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-white/10 text-xs text-white focus:outline-none focus:border-amber-400"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold text-slate-400 uppercase mb-1">
+                      New Password
+                    </label>
+                    <input
+                      type="password"
+                      value={newPassword}
+                      onChange={(e) => setNewPassword(e.target.value)}
+                      placeholder="At least 6 characters"
+                      className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-white/10 text-xs text-white focus:outline-none focus:border-amber-400"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold text-slate-400 uppercase mb-1">
+                      Confirm New Password
+                    </label>
+                    <input
+                      type="password"
+                      value={confirmNewPassword}
+                      onChange={(e) => setConfirmNewPassword(e.target.value)}
+                      placeholder="Re-enter new password"
+                      className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-white/10 text-xs text-white focus:outline-none focus:border-amber-400"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    disabled={changingPassword}
+                    onClick={handleChangePassword}
+                    className="w-full py-2 px-3 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/30 text-amber-300 text-xs font-bold flex items-center justify-center gap-1.5 transition-all disabled:opacity-50"
+                  >
+                    <KeyRound className="w-3.5 h-3.5" />
+                    <span>{changingPassword ? 'Updating Password...' : 'Save New Password'}</span>
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Push Notifications */}
+            <NotificationSettingsSection userId={currentUser.id} />
+
+            {/* Danger Zone: Delete Account */}
+            <div className="pt-3 mt-2 border-t border-white/10 space-y-2">
+              <div className="text-[11px] font-bold uppercase tracking-wider text-rose-400">
+                Danger Zone
+              </div>
+              {isMultiMemberAdmin ? (
+                <div className="p-3 rounded-2xl bg-amber-500/10 border border-amber-500/20 flex items-start gap-2 text-[11px] text-amber-200">
+                  <Lock className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-400" />
+                  <span>Transfer Admin rights in Flat Management before deleting your account.</span>
+                </div>
+              ) : !currentUserDebtStatus.canLeave ? (
+                <div className="p-3 rounded-2xl bg-amber-500/10 border border-amber-500/20 flex items-start gap-2 text-[11px] text-amber-200">
+                  <Lock className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-400" />
+                  <span>{currentUserDebtStatus.reason}</span>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  disabled={isDeletingAccount}
+                  onClick={handleDeleteAccountClick}
+                  className="w-full py-2.5 px-3 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 text-rose-300 text-xs font-bold flex items-center justify-center gap-1.5 transition-all disabled:opacity-50"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>{isDeletingAccount ? 'Deleting Account...' : 'Delete My Account'}</span>
+                </button>
+              )}
+            </div>
           </form>
         )}
 
@@ -336,9 +618,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             {mDebtStatus.hasPendingSettlements ? (
                               <span className="text-amber-300 font-medium">⏳ Pending Approval</span>
                             ) : mDebtStatus.netBalance < -0.5 ? (
-                              <span className="text-rose-400 font-medium">Owes ₹{Math.abs(mDebtStatus.netBalance).toFixed(0)}</span>
+                              <span className="text-rose-400 font-medium">Owes {formatINR(Math.abs(mDebtStatus.netBalance))}</span>
                             ) : mDebtStatus.netBalance > 0.5 ? (
-                              <span className="text-emerald-400 font-medium">Owed ₹{mDebtStatus.netBalance.toFixed(0)}</span>
+                              <span className="text-emerald-400 font-medium">Owed {formatINR(mDebtStatus.netBalance)}</span>
                             ) : (
                               <span className="text-slate-500">Dues Clear ✓</span>
                             )}
@@ -366,9 +648,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               <button
                                 type="button"
                                 onClick={() =>
-                                  alert(
-                                    `Cannot remove ${m.name}!\n\n${mDebtStatus.reason}`
-                                  )
+                                  toast.warning(mDebtStatus.reason || 'Settle all dues first.', `Cannot remove ${m.name}`)
                                 }
                                 className="p-1 rounded text-amber-400/80 hover:text-amber-300 hover:bg-amber-500/10 transition-all text-xs"
                                 title={`Cannot remove: ${mDebtStatus.reason}`}
@@ -453,6 +733,71 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       <Sparkles className="w-3.5 h-3.5" />
                       <span>{isConsolidating ? 'Consolidating History...' : 'Consolidate & Carry Forward'}</span>
                     </button>
+                  </div>
+
+                  {/* Option 3: Transfer Admin Rights */}
+                  {otherApprovedMembers.length > 0 && (
+                    <div className="p-3 rounded-2xl bg-slate-900/80 border border-white/5 space-y-2">
+                      <div className="space-y-0.5">
+                        <div className="text-xs font-bold text-white flex items-center gap-1.5">
+                          <Crown className="w-3.5 h-3.5 text-amber-400" />
+                          <span>Transfer Admin Rights</span>
+                        </div>
+                        <p className="text-[11px] text-slate-400 leading-snug">
+                          Hand off flat admin control to another approved flatmate before leaving or deleting your account.
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <select
+                          value={effectiveNewAdminId}
+                          onChange={(e) => setSelectedNewAdmin(e.target.value)}
+                          className="flex-1 min-w-0 px-2.5 py-2 rounded-xl bg-slate-950 border border-white/10 text-xs text-white focus:outline-none focus:border-amber-400"
+                        >
+                          {otherApprovedMembers.map((m) => (
+                            <option key={m.id} value={m.id}>
+                              {m.avatar} {m.name}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          onClick={handleTransferAdminClick}
+                          disabled={isTransferring || !effectiveNewAdminId}
+                          className="px-3 py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-300 text-xs font-bold shrink-0 transition-all active:scale-95 disabled:opacity-40"
+                        >
+                          {isTransferring ? 'Transferring...' : 'Transfer'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Option 4: Delete Flat Permanently */}
+                  <div className="p-3 rounded-2xl bg-rose-500/5 border border-rose-500/20 space-y-2">
+                    <div className="space-y-0.5">
+                      <div className="text-xs font-bold text-rose-300 flex items-center gap-1.5">
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Delete This Flat</span>
+                      </div>
+                      <p className="text-[11px] text-slate-400 leading-snug">
+                        Permanently removes this flat and all history. Allowed only when every flatmate is settled at ₹0.
+                      </p>
+                    </div>
+                    {fullySettled ? (
+                      <button
+                        type="button"
+                        onClick={handleDeleteFlatClick}
+                        disabled={isDeletingFlat}
+                        className="w-full py-2 px-3 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-rose-300 text-xs font-bold flex items-center justify-center gap-1.5 transition-all active:scale-95 disabled:opacity-50"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>{isDeletingFlat ? 'Deleting Flat...' : 'Delete Flat Permanently'}</span>
+                      </button>
+                    ) : (
+                      <div className="p-2 rounded-xl bg-slate-900/70 border border-white/5 flex items-center gap-2 text-[11px] text-slate-400">
+                        <Lock className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                        <span>Settle all dues to ₹0 and clear pending approvals before deleting.</span>
+                      </div>
+                    )}
                   </div>
                 </div>
               </div>

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Group } from '../types';
-import { Share2, Copy, Check, MessageSquare, X, Users, Sparkles } from 'lucide-react';
+import { Share2, Copy, Check, MessageSquare, X } from 'lucide-react';
+import { useEscapeKey } from '../hooks/useEscapeKey';
 
 interface InviteModalProps {
   isOpen: boolean;
@@ -10,6 +11,7 @@ interface InviteModalProps {
 
 export const InviteModal: React.FC<InviteModalProps> = ({ isOpen, onClose, group }) => {
   const [copied, setCopied] = useState(false);
+  useEscapeKey(isOpen, onClose);
 
   if (!isOpen) return null;
 
@@ -43,8 +45,17 @@ export const InviteModal: React.FC<InviteModalProps> = ({ isOpen, onClose, group
   const whatsappUrl = `https://wa.me/?text=${encodeURIComponent(whatsappMessage)}`;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-md animate-in fade-in">
-      <div className="w-full max-w-sm rounded-3xl glass-panel border border-white/10 p-6 space-y-5 shadow-2xl relative">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-md animate-in fade-in"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Invite Flatmates"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-sm rounded-3xl glass-panel border border-white/10 p-6 space-y-5 shadow-2xl relative"
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="flex items-center justify-between border-b border-white/10 pb-3">
           <div className="flex items-center gap-2">
             <span className="p-2 rounded-xl bg-amber-500/20 text-amber-400">
@@ -55,7 +66,12 @@ export const InviteModal: React.FC<InviteModalProps> = ({ isOpen, onClose, group
               <p className="text-[10px] text-amber-400">{group.name}</p>
             </div>
           </div>
-          <button onClick={onClose} className="p-1 text-slate-400 hover:text-white">
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close invite modal"
+            className="p-1 text-slate-400 hover:text-white"
+          >
             <X className="w-4 h-4" />
           </button>
         </div>

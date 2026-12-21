@@ -2,12 +2,11 @@ import React, { useState } from 'react';
 import { Expense, Roommate, Group, Settlement } from '../types';
 import { CATEGORIES } from '../data/categories';
 import { checkExpenseModifiable } from '../utils/debtCalculator';
+import { useFeedback } from './feedbackContext';
+import { formatINR } from '../utils/format';
 import {
   Search,
   Trash2,
-  Calendar,
-  User,
-  Users,
   Plus,
   Camera,
   Receipt,
@@ -43,9 +42,12 @@ export const ExpenseList: React.FC<ExpenseListProps> = ({
   onOpenAddModal,
   onOpenReceiptScanner,
 }) => {
+  const { toast, confirmDialog } = useFeedback();
   const [search, setSearch] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [expandedId, setExpandedId] = useState<string | null>(null);
+  const PAGE_SIZE = 25;
+  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
 
   const getRoommate = (id: string) => roommates.find((r) => r.id === id);
   const getCategory = (catId: string) => CATEGORIES.find((c) => c.id === catId);
@@ -59,10 +61,12 @@ export const ExpenseList: React.FC<ExpenseListProps> = ({
     return matchesSearch && matchesCategory;
   });
 
-  // Sort descending by date
+  // Sort descending by date and paginate rendered cards for fast DOM performance
   const sortedExpenses = [...filtered].sort(
     (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()
   );
+  const visibleExpenses = sortedExpenses.slice(0, visibleCount);
+  const remainingCount = sortedExpenses.length - visibleExpenses.length;
 
   return (
     <div className="max-w-3xl mx-auto px-4 py-3 space-y-3 sm:space-y-4">
@@ -175,7 +179,7 @@ export const ExpenseList: React.FC<ExpenseListProps> = ({
 
       {/* Streamlined Expense Cards */}
       <div className="space-y-2">
-        {sortedExpenses.map((expense) => {
+        {visibleExpenses.map((expense) => {
           const payer = getRoommate(expense.paidBy);
           const categoryObj = getCategory(expense.category);
           const perPerson =
@@ -265,11 +269,7 @@ export const ExpenseList: React.FC<ExpenseListProps> = ({
                 <div className="flex items-center gap-2 shrink-0 text-right">
                   <div>
                     <div className="text-sm sm:text-base font-black text-white tracking-tight">
-                      ₹
-                      {expense.amount.toLocaleString('en-IN', {
-                        minimumFractionDigits: 0,
-                        maximumFractionDigits: 2,
-                      })}
+                      {formatINR(expense.amount, Number.isInteger(expense.amount) ? 0 : 2)}
                     </div>
                     <div className={`text-[10px] leading-tight ${personalStatusClass}`}>
                       {personalStatusText}
@@ -434,8 +434,9 @@ export const ExpenseList: React.FC<ExpenseListProps> = ({
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
-                          alert(
-                            `Cannot edit expense!\n\n${modCheck.reason}\n\nTo modify or clear settled periods, use 'Reset Ledger' or 'Consolidate & Carry Forward' in Flat Settings.`
+                          toast.warning(
+                            `${modCheck.reason}\n\nTo modify or clear settled periods, use 'Reset Ledger' or 'Consolidate & Carry Forward' in Flat Settings.`,
+                            'Cannot edit expense'
                           );
                         }}
                         className="flex-1 sm:flex-initial flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800/80 text-slate-400 font-medium text-xs border border-white/5 opacity-70"
@@ -449,7 +450,7 @@ export const ExpenseList: React.FC<ExpenseListProps> = ({
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
-                          alert(
+                          toast.warning(
                             `Only ${payer?.name || 'the payer'} or the Flat Admin can edit this expense.`
                           );
                         }}
@@ -464,9 +465,15 @@ export const ExpenseList: React.FC<ExpenseListProps> = ({
                     {modCheck.canModify ? (
                       <button
                         type="button"
-                        onClick={(e) => {
+                        onClick={async (e) => {
                           e.stopPropagation();
-                          if (confirm(`"${expense.title}" kharchu delete cheyyala?`)) {
+                          const ok = await confirmDialog({
+                            title: 'Delete Expense?',
+                            message: `"${expense.title}" kharchu delete cheyyala?`,
+                            confirmLabel: 'Delete',
+                            tone: 'danger',
+                          });
+                          if (ok) {
                             onDeleteExpense(expense.id);
                           }
                         }}
@@ -480,8 +487,9 @@ export const ExpenseList: React.FC<ExpenseListProps> = ({
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
-                          alert(
-                            `Cannot delete expense!\n\n${modCheck.reason}\n\nTo clean old settled records, use 'Reset Ledger' or 'Consolidate & Carry Forward' in Flat Settings.`
+                          toast.warning(
+                            `${modCheck.reason}\n\nTo clean old settled records, use 'Reset Ledger' or 'Consolidate & Carry Forward' in Flat Settings.`,
+                            'Cannot delete expense'
                           );
                         }}
                         className="flex-1 sm:flex-initial flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800/80 text-slate-500 font-medium text-xs border border-white/5 opacity-60"
@@ -495,7 +503,7 @@ export const ExpenseList: React.FC<ExpenseListProps> = ({
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
-                          alert(
+                          toast.warning(
                             `Only ${payer?.name || 'the payer'} or the Flat Admin can delete this expense.`
                           );
                         }}
@@ -512,6 +520,19 @@ export const ExpenseList: React.FC<ExpenseListProps> = ({
           );
         })}
       </div>
+
+      {/* Pagination Footer (balances always use full history; only DOM rendering is paged) */}
+      {remainingCount > 0 && (
+        <div className="pt-2 flex justify-center">
+          <button
+            type="button"
+            onClick={() => setVisibleCount((prev) => prev + PAGE_SIZE)}
+            className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-white/10 text-xs font-bold text-amber-300 transition-all active:scale-95"
+          >
+            Show More Bills ({remainingCount} remaining)
+          </button>
+        </div>
+      )}
     </div>
   );
 };

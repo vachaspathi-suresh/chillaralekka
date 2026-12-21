@@ -1,52 +1,113 @@
-import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
-import { Roommate, Expense, Settlement, Group } from './types';
-import { calculateBalancesAndDebts, getMemberUnsettledStatus, checkExpenseModifiable } from './utils/debtCalculator';
-import { sanitizeNote, validateSettlementData } from './utils/security';
-import { Header } from './components/Header';
-import { HeroDuesBanner } from './components/HeroDuesBanner';
-import { PendingApprovalsBar } from './components/PendingApprovalsBar';
-import { TabsNavigation, TabType } from './components/TabsNavigation';
-import { ExpenseList } from './components/ExpenseList';
-import { SettlementsView } from './components/SettlementsView';
-import { AnalyticsView } from './components/AnalyticsView';
-import { RoommatesView } from './components/RoommatesView';
-import { AddExpenseModal } from './components/AddExpenseModal';
-import { ReceiptScannerModal } from './components/ReceiptScannerModal';
-import { SettingsModal } from './components/SettingsModal';
-import { InviteModal } from './components/InviteModal';
-import { AuthScreen } from './components/AuthScreen';
-import { GroupOnboardingScreen } from './components/GroupOnboardingScreen';
+import React, {
+  useState,
+  useEffect,
+  useMemo,
+  useCallback,
+  useRef,
+  lazy,
+  Suspense,
+} from "react";
+import { ActivityLog, Roommate, Expense, Settlement, Group } from "./types";
+import {
+  calculateBalancesAndDebts,
+  getMemberUnsettledStatus,
+  checkExpenseModifiable,
+} from "./utils/debtCalculator";
+import { sanitizeNote, validateSettlementData } from "./utils/security";
+import { parsePushDeepLink } from "./utils/pushNotifications";
+import { Header } from "./components/Header";
+import { HeroDuesBanner } from "./components/HeroDuesBanner";
+import { PendingApprovalsBar } from "./components/PendingApprovalsBar";
+import { TabsNavigation, TabType } from "./components/TabsNavigation";
+import { ExpenseList } from "./components/ExpenseList";
+import { SettlementsView } from "./components/SettlementsView";
+import { RoommatesView } from "./components/RoommatesView";
+import { AuthScreen } from "./components/AuthScreen";
+import { GroupOnboardingScreen } from "./components/GroupOnboardingScreen";
+import { useFeedback } from "./components/feedbackContext";
+
+// Lazy-load secondary views & modals to keep the initial JS bundle small and fast
+const AnalyticsView = lazy(() =>
+  import("./components/AnalyticsView").then((m) => ({
+    default: m.AnalyticsView,
+  })),
+);
+const AddExpenseModal = lazy(() =>
+  import("./components/AddExpenseModal").then((m) => ({
+    default: m.AddExpenseModal,
+  })),
+);
+const ReceiptScannerModal = lazy(() =>
+  import("./components/ReceiptScannerModal").then((m) => ({
+    default: m.ReceiptScannerModal,
+  })),
+);
+const SettingsModal = lazy(() =>
+  import("./components/SettingsModal").then((m) => ({
+    default: m.SettingsModal,
+  })),
+);
+const InviteModal = lazy(() =>
+  import("./components/InviteModal").then((m) => ({
+    default: m.InviteModal,
+  })),
+);
+const ResetPasswordModal = lazy(() =>
+  import("./components/ResetPasswordModal").then((m) => ({
+    default: m.ResetPasswordModal,
+  })),
+);
 import {
   getSupabaseClient,
   getSupabaseConfig,
   getCurrentUserProfile,
   fetchUserGroups,
   fetchGroupMembers,
+  fetchActivityLogs,
   approveGroupMember,
   rejectGroupMember,
   removeMemberFromGroup,
   joinGroupByInviteCode,
   resetGroupLedger,
   consolidateGroupLedger,
-} from './lib/supabase';
-import { Smartphone, Download, Loader2, Camera, RotateCcw, Clock, LogOut } from 'lucide-react';
-import type { User } from '@supabase/supabase-js';
+  transferGroupAdmin,
+  deleteGroup,
+  deleteMyAccount,
+} from "./lib/supabase";
+import {
+  Smartphone,
+  Download,
+  Loader2,
+  Camera,
+  RotateCcw,
+  LogOut,
+} from "lucide-react";
+import type { User } from "@supabase/supabase-js";
 
 export function App() {
+  const { toast, confirmDialog } = useFeedback();
+
   // 1. Supabase Config State
-  const [isDbConfigured, setIsDbConfigured] = useState(() => getSupabaseConfig().isConfigured);
+  const [isDbConfigured] = useState(() => getSupabaseConfig().isConfigured);
 
   // 2. Auth State
   const [user, setUser] = useState<User | null>(null);
-  const [currentUserProfile, setCurrentUserProfile] = useState<Roommate | null>(null);
+  const [currentUserProfile, setCurrentUserProfile] = useState<Roommate | null>(
+    null,
+  );
   const currentUserProfileRef = useRef<Roommate | null>(null);
   useEffect(() => {
     currentUserProfileRef.current = currentUserProfile;
   }, [currentUserProfile]);
-  const [authLoading, setAuthLoading] = useState(true);
+  const [authLoading, setAuthLoading] = useState(() => isDbConfigured);
+  const [isPasswordRecovery, setIsPasswordRecovery] = useState(false);
 
   // 3. Group State
   const [userGroups, setUserGroups] = useState<Group[]>([]);
+  const userGroupsRef = useRef<Group[]>([]);
+  useEffect(() => {
+    userGroupsRef.current = userGroups;
+  }, [userGroups]);
   const [activeGroup, setActiveGroup] = useState<Group | null>(null);
   const [groupsLoading, setGroupsLoading] = useState(true);
   const [groupMembers, setGroupMembers] = useState<Roommate[]>([]);
@@ -56,20 +117,72 @@ export function App() {
   // 4. Data State
   const [expenses, setExpenses] = useState<Expense[]>([]);
   const [settlements, setSettlements] = useState<Settlement[]>([]);
+  const [activityLogs, setActivityLogs] = useState<ActivityLog[]>([]);
   const [dataLoading, setDataLoading] = useState(false);
 
-  // 5. Navigation & UI State
-  const [activeTab, setActiveTab] = useState<TabType>('expenses');
+  // 5. Navigation & UI State (supports deep-link ?tab= from push notifications)
+  const [activeTab, setActiveTab] = useState<TabType>(() => {
+    const { tab } = parsePushDeepLink(window.location.search);
+    return tab || "expenses";
+  });
   const [isAddExpenseModalOpen, setIsAddExpenseModalOpen] = useState(false);
   const [editingExpense, setEditingExpense] = useState<Expense | null>(null);
   const [isReceiptScannerOpen, setIsReceiptScannerOpen] = useState(false);
   const [isSettingsModalOpen, setIsSettingsModalOpen] = useState(false);
 
-  // 6. Invite code from URL (e.g. ?invite=FLAT-4029)
+  // 6. Invite code from URL (e.g. ?invite=FLAT-4029) & Push deep-link cleanup
   const [urlInviteCode, setUrlInviteCode] = useState<string | null>(() => {
     const params = new URLSearchParams(window.location.search);
-    return params.get('invite');
+    return params.get("invite");
   });
+
+  // Apply initial ?group=<id>&tab=<tab> push deep-link once and clean URL
+  useEffect(() => {
+    const { groupId, tab } = parsePushDeepLink(window.location.search);
+    if (!groupId && !tab) return;
+
+    if (groupId) {
+      localStorage.setItem("chillara_active_group_id", groupId);
+    }
+
+    const params = new URLSearchParams(window.location.search);
+    params.delete("group");
+    params.delete("tab");
+    const nextSearch = params.toString();
+    window.history.replaceState(
+      {},
+      "",
+      `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ""}`,
+    );
+  }, []);
+
+  // Handle push notification clicks while the app is already open
+  useEffect(() => {
+    if (!("serviceWorker" in navigator)) return;
+    const handleSwMessage = (event: MessageEvent) => {
+      if (event.data?.type !== "NAVIGATE_FROM_PUSH" || !event.data?.url) return;
+      try {
+        const targetUrl = new URL(event.data.url, window.location.origin);
+        const { groupId, tab } = parsePushDeepLink(targetUrl.search);
+        if (tab) {
+          setActiveTab(tab);
+        }
+        if (groupId) {
+          localStorage.setItem("chillara_active_group_id", groupId);
+          const matching = userGroupsRef.current.find((g) => g.id === groupId);
+          if (matching) {
+            setActiveGroup(matching);
+            setIsGroupOnboardingOpen(false);
+          }
+        }
+      } catch {
+        // Ignore malformed URLs
+      }
+    };
+    navigator.serviceWorker.addEventListener("message", handleSwMessage);
+    return () =>
+      navigator.serviceWorker.removeEventListener("message", handleSwMessage);
+  }, []);
 
   // PWA Install Prompt
   const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
@@ -81,36 +194,32 @@ export function App() {
       setDeferredPrompt(e);
       setShowPwaBanner(true);
     };
-    window.addEventListener('beforeinstallprompt', handler);
-    return () => window.removeEventListener('beforeinstallprompt', handler);
+    window.addEventListener("beforeinstallprompt", handler);
+    return () => window.removeEventListener("beforeinstallprompt", handler);
   }, []);
 
   const handleInstallPwa = async () => {
     if (!deferredPrompt) return;
     deferredPrompt.prompt();
     const { outcome } = await deferredPrompt.userChoice;
-    if (outcome === 'accepted') setShowPwaBanner(false);
+    if (outcome === "accepted") setShowPwaBanner(false);
     setDeferredPrompt(null);
   };
 
   // 7. Initialize Auth Listener
   useEffect(() => {
-    if (!isDbConfigured) {
-      setAuthLoading(false);
-      return;
-    }
+    if (!isDbConfigured) return;
 
     const supabase = getSupabaseClient();
-    if (!supabase) {
-      setAuthLoading(false);
-      return;
-    }
+    if (!supabase) return;
 
     // Check active session
     supabase.auth.getSession().then(({ data: { session } }) => {
       setUser(session?.user || null);
       if (session?.user) {
-        getCurrentUserProfile(session.user).then((p) => setCurrentUserProfile(p));
+        getCurrentUserProfile(session.user).then((p) =>
+          setCurrentUserProfile(p),
+        );
       }
       setAuthLoading(false);
     });
@@ -118,9 +227,12 @@ export function App() {
     const {
       data: { subscription },
     } = supabase.auth.onAuthStateChange(async (event, session) => {
-      if (event === 'TOKEN_REFRESHED') {
+      if (event === "TOKEN_REFRESHED") {
         // Just token refresh, user hasn't changed! Keep existing state intact.
         return;
+      }
+      if (event === "PASSWORD_RECOVERY") {
+        setIsPasswordRecovery(true);
       }
       const newUserId = session?.user?.id;
       setUser((prevUser) => {
@@ -135,6 +247,7 @@ export function App() {
           return p;
         });
       } else {
+        setIsPasswordRecovery(false);
         setCurrentUserProfile(null);
         setActiveGroup(null);
         setUserGroups([]);
@@ -175,9 +288,9 @@ export function App() {
         if (joinRes.success && joinRes.group) {
           // Clear invite param from URL without reload
           const newUrl = window.location.pathname;
-          window.history.replaceState({}, '', newUrl);
+          window.history.replaceState({}, "", newUrl);
           setUrlInviteCode(null);
-          localStorage.setItem('chillara_active_group_id', joinRes.group.id);
+          localStorage.setItem("chillara_active_group_id", joinRes.group.id);
           setActiveGroup(joinRes.group);
           const profile = currentUserProfileRef.current;
           if (profile) {
@@ -189,8 +302,8 @@ export function App() {
                 avatar: profile.avatar,
                 upi_id: profile.upi_id,
                 phone: profile.phone,
-                role: joinRes.isPending === false ? 'ADMIN' : 'MEMBER',
-                status: joinRes.isPending === false ? 'APPROVED' : 'PENDING',
+                role: joinRes.isPending === false ? "ADMIN" : "MEMBER",
+                status: joinRes.isPending === false ? "APPROVED" : "PENDING",
               },
             ]);
           }
@@ -202,27 +315,29 @@ export function App() {
 
       if (groups.length > 0) {
         // Pick stored or first group
-        const savedGroupId = localStorage.getItem('chillara_active_group_id');
+        const savedGroupId = localStorage.getItem("chillara_active_group_id");
         const found = groups.find((g) => g.id === savedGroupId) || groups[0];
         setActiveGroup((prev) => {
           if (prev?.id === found?.id) return prev;
           return found;
         });
-        localStorage.setItem('chillara_active_group_id', found.id);
+        localStorage.setItem("chillara_active_group_id", found.id);
       } else {
         setActiveGroup(null);
       }
     } catch (err) {
-      console.error('Error in loadUserGroups:', err);
+      console.error("Error in loadUserGroups:", err);
     } finally {
       setGroupsLoading(false);
     }
   }, [user, urlInviteCode]);
 
   useEffect(() => {
-    if (user && isDbConfigured) {
-      loadUserGroups();
-    }
+    if (!user || !isDbConfigured) return;
+    const timer = window.setTimeout(() => {
+      void loadUserGroups();
+    }, 0);
+    return () => window.clearTimeout(timer);
   }, [user, isDbConfigured, loadUserGroups]);
 
   // 9. Fetch Group Data with granular table refreshers (Flaws 3.1 & 3.2)
@@ -238,10 +353,12 @@ export function App() {
     if (!supabase) return;
 
     const { data: expData } = await supabase
-      .from('expenses')
-      .select('id, group_id, title, amount, category, paid_by, split_among, split_type, exact_amounts, items, date, note, created_at')
-      .eq('group_id', activeGroup.id)
-      .order('date', { ascending: false });
+      .from("expenses")
+      .select(
+        "id, group_id, title, amount, category, paid_by, split_among, split_type, exact_amounts, items, date, note, created_at",
+      )
+      .eq("group_id", activeGroup.id)
+      .order("date", { ascending: false });
 
     if (expData) {
       const mapped = expData.map((e: any) => ({
@@ -252,7 +369,7 @@ export function App() {
         category: e.category,
         paidBy: e.paid_by,
         splitAmong: e.split_among || [],
-        splitType: e.split_type || 'EQUAL',
+        splitType: e.split_type || "EQUAL",
         exactAmounts: e.exact_amounts,
         items: e.items || undefined,
         date: e.date,
@@ -269,10 +386,12 @@ export function App() {
     if (!supabase) return;
 
     const { data: setData } = await supabase
-      .from('settlements')
-      .select('id, group_id, payer_id, receiver_id, amount, status, note, created_at, settled_at')
-      .eq('group_id', activeGroup.id)
-      .order('created_at', { ascending: false });
+      .from("settlements")
+      .select(
+        "id, group_id, payer_id, receiver_id, amount, status, note, created_at, settled_at",
+      )
+      .eq("group_id", activeGroup.id)
+      .order("created_at", { ascending: false });
 
     if (setData) {
       const mapped = setData.map((s: any) => ({
@@ -290,48 +409,130 @@ export function App() {
     }
   }, [activeGroup]);
 
+  const refreshActivityLogs = useCallback(async () => {
+    if (!activeGroup) return;
+    const logs = await fetchActivityLogs(activeGroup.id, 100);
+    setActivityLogs(logs);
+  }, [activeGroup]);
+
   const loadGroupData = useCallback(async () => {
     if (!activeGroup) return;
     setDataLoading(true);
 
     try {
-      await Promise.all([refreshMembers(), refreshExpenses(), refreshSettlements()]);
+      await Promise.all([
+        refreshMembers(),
+        refreshExpenses(),
+        refreshSettlements(),
+        refreshActivityLogs(),
+      ]);
     } catch (err) {
-      console.error('Error loading group data:', err);
+      console.error("Error loading group data:", err);
     } finally {
       setDataLoading(false);
     }
-  }, [activeGroup, refreshMembers, refreshExpenses, refreshSettlements]);
+  }, [
+    activeGroup,
+    refreshMembers,
+    refreshExpenses,
+    refreshSettlements,
+    refreshActivityLogs,
+  ]);
 
   useEffect(() => {
-    loadGroupData();
+    const timer = window.setTimeout(() => {
+      void loadGroupData();
+    }, 0);
 
-    if (!activeGroup) return;
+    if (!activeGroup) {
+      return () => window.clearTimeout(timer);
+    }
     const supabase = getSupabaseClient();
-    if (!supabase) return;
+    if (!supabase) {
+      return () => window.clearTimeout(timer);
+    }
 
     // Granular Realtime subscriptions: each event only refetches its own table
     const channel = supabase
       .channel(`group_${activeGroup.id}`)
       .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'expenses', filter: `group_id=eq.${activeGroup.id}` },
-        () => refreshExpenses()
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "expenses",
+          filter: `group_id=eq.${activeGroup.id}`,
+        },
+        () => refreshExpenses(),
       )
       .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'settlements', filter: `group_id=eq.${activeGroup.id}` },
-        () => refreshSettlements()
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "settlements",
+          filter: `group_id=eq.${activeGroup.id}`,
+        },
+        () => refreshSettlements(),
       )
       .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'group_members', filter: `group_id=eq.${activeGroup.id}` },
-        () => loadGroupData()
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "group_members",
+          filter: `group_id=eq.${activeGroup.id}`,
+        },
+        () => loadGroupData(),
+      )
+      .on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "activity_logs",
+          filter: `group_id=eq.${activeGroup.id}`,
+        },
+        () => refreshActivityLogs(),
+      )
+      .on(
+        "postgres_changes",
+        {
+          event: "UPDATE",
+          schema: "public",
+          table: "groups",
+          filter: `id=eq.${activeGroup.id}`,
+        },
+        (payload) => {
+          const updated = payload.new as Group;
+          if (updated?.id) {
+            setActiveGroup((prev) =>
+              prev?.id === updated.id ? { ...prev, ...updated } : prev,
+            );
+            setUserGroups((prev) =>
+              prev.map((g) => (g.id === updated.id ? { ...g, ...updated } : g)),
+            );
+          }
+        },
+      )
+      .on(
+        "postgres_changes",
+        {
+          event: "DELETE",
+          schema: "public",
+          table: "groups",
+          filter: `id=eq.${activeGroup.id}`,
+        },
+        () => {
+          localStorage.removeItem("chillara_active_group_id");
+          setActiveGroup(null);
+          loadUserGroups();
+        },
       )
       // Realtime listener for member profile changes (name, avatar, upi_id, phone)
       .on(
-        'postgres_changes',
-        { event: 'UPDATE', schema: 'public', table: 'profiles' },
+        "postgres_changes",
+        { event: "UPDATE", schema: "public", table: "profiles" },
         (payload) => {
           const updated = payload.new as any;
           if (updated && updated.id) {
@@ -343,11 +544,15 @@ export function App() {
                       name: updated.name || m.name,
                       nickname: updated.nickname || m.nickname,
                       avatar: updated.avatar || m.avatar,
-                      upi_id: updated.upi_id !== undefined ? updated.upi_id : m.upi_id,
-                      phone: updated.phone !== undefined ? updated.phone : m.phone,
+                      upi_id:
+                        updated.upi_id !== undefined
+                          ? updated.upi_id
+                          : m.upi_id,
+                      phone:
+                        updated.phone !== undefined ? updated.phone : m.phone,
                     }
-                  : m
-              )
+                  : m,
+              ),
             );
             setCurrentUserProfile((prev) =>
               prev && prev.id === updated.id
@@ -356,47 +561,64 @@ export function App() {
                     name: updated.name || prev.name,
                     nickname: updated.nickname || prev.nickname,
                     avatar: updated.avatar || prev.avatar,
-                    upi_id: updated.upi_id !== undefined ? updated.upi_id : prev.upi_id,
-                    phone: updated.phone !== undefined ? updated.phone : prev.phone,
+                    upi_id:
+                      updated.upi_id !== undefined
+                        ? updated.upi_id
+                        : prev.upi_id,
+                    phone:
+                      updated.phone !== undefined ? updated.phone : prev.phone,
                   }
-                : prev
+                : prev,
             );
           }
-        }
+        },
       )
       .subscribe();
 
     return () => {
+      window.clearTimeout(timer);
       supabase.removeChannel(channel);
     };
-  }, [activeGroup, loadGroupData, refreshExpenses, refreshSettlements]);
+  }, [
+    activeGroup,
+    loadGroupData,
+    loadUserGroups,
+    refreshExpenses,
+    refreshSettlements,
+    refreshActivityLogs,
+  ]);
 
   // 10. Calculations & Active Members
   const approvedMembers = useMemo(() => {
-    return groupMembers.filter((m) => m.status !== 'PENDING');
+    return groupMembers.filter((m) => m.status !== "PENDING");
   }, [groupMembers]);
 
   const pendingMembers = useMemo(() => {
-    return groupMembers.filter((m) => m.status === 'PENDING');
+    return groupMembers.filter((m) => m.status === "PENDING");
   }, [groupMembers]);
 
   const isGroupAdmin = useMemo(() => {
     if (!activeGroup || !currentUserProfile) return false;
     if (activeGroup.created_by === currentUserProfile.id) return true;
     const myRecord = groupMembers.find((m) => m.id === currentUserProfile.id);
-    return myRecord?.role === 'ADMIN';
+    return myRecord?.role === "ADMIN";
   }, [activeGroup, currentUserProfile, groupMembers]);
 
-  const memberIds = useMemo(() => approvedMembers.map((m) => m.id), [approvedMembers]);
+  const memberIds = useMemo(
+    () => approvedMembers.map((m) => m.id),
+    [approvedMembers],
+  );
 
-  const { balances, simplifiedDebts, totalHouseholdSpend, categoryTotals } = useMemo(() => {
+  const { balances, simplifiedDebts } = useMemo(() => {
     return calculateBalancesAndDebts(memberIds, expenses, settlements);
   }, [memberIds, expenses, settlements]);
 
-  const activeUserBalance = currentUserProfile ? balances[currentUserProfile.id] : undefined;
+  const activeUserBalance = currentUserProfile
+    ? balances[currentUserProfile.id]
+    : undefined;
 
   const pendingApprovalsCount = useMemo(() => {
-    return settlements.filter((s) => s.status === 'PENDING').length;
+    return settlements.filter((s) => s.status === "PENDING").length;
   }, [settlements]);
 
   // Member Approval Handlers for Admin
@@ -404,26 +626,42 @@ export function App() {
     if (!activeGroup) return;
     const res = await approveGroupMember(activeGroup.id, memberId);
     if (res.success) {
+      toast.success("Flatmate approved and added to the ledger!");
       await loadGroupData();
     } else {
-      alert(`Failed to approve flatmate: ${res.error || 'Please check admin permissions'}`);
+      toast.error(
+        res.error || "Please check admin permissions.",
+        "Failed to approve flatmate",
+      );
     }
   };
 
   const handleRejectMember = async (memberId: string) => {
     if (!activeGroup) return;
-    if (confirm('Are you sure you want to decline this flatmate join request?')) {
-      const res = await rejectGroupMember(activeGroup.id, memberId);
-      if (res.success) {
-        await loadGroupData();
-      } else {
-        alert(`Failed to decline join request: ${res.error || 'Please check admin permissions'}`);
-      }
+    const ok = await confirmDialog({
+      title: "Decline Join Request?",
+      message: "Are you sure you want to decline this flatmate join request?",
+      confirmLabel: "Decline",
+      tone: "danger",
+    });
+    if (!ok) return;
+
+    const res = await rejectGroupMember(activeGroup.id, memberId);
+    if (res.success) {
+      toast.info("Join request declined.");
+      await loadGroupData();
+    } else {
+      toast.error(
+        res.error || "Please check admin permissions.",
+        "Failed to decline join request",
+      );
     }
   };
 
   // 11. Actions
-  const handleAddExpense = async (newExpenseData: Omit<Expense, 'id' | 'createdAt'>) => {
+  const handleAddExpense = async (
+    newExpenseData: Omit<Expense, "id" | "createdAt">,
+  ) => {
     if (!activeGroup || !user) return;
     const supabase = getSupabaseClient();
     if (!supabase) return;
@@ -445,23 +683,31 @@ export function App() {
       payload.items = newExpenseData.items;
     }
 
-    let { error } = await supabase.from('expenses').insert(payload);
+    let { error } = await supabase.from("expenses").insert(payload);
 
     // If database table doesn't have the "items" column yet, retry without items
-    if (error && error.message?.toLowerCase().includes('column "items" does not exist') && payload.items) {
+    if (
+      error &&
+      error.message?.toLowerCase().includes('column "items" does not exist') &&
+      payload.items
+    ) {
       delete payload.items;
-      const retry = await supabase.from('expenses').insert(payload);
+      const retry = await supabase.from("expenses").insert(payload);
       error = retry.error;
     }
 
     if (error) {
-      alert(`Could not save expense: ${error.message}`);
+      toast.error(error.message, "Could not save expense");
     } else {
+      toast.success("Expense added!");
       loadGroupData();
     }
   };
 
-  const handleUpdateExpense = async (id: string, updatedData: Omit<Expense, 'id' | 'createdAt'>) => {
+  const handleUpdateExpense = async (
+    id: string,
+    updatedData: Omit<Expense, "id" | "createdAt">,
+  ) => {
     if (!activeGroup || !currentUserProfile) return;
     const supabase = getSupabaseClient();
     if (!supabase) return;
@@ -475,11 +721,14 @@ export function App() {
       settlements,
       currentUserProfile.id,
       activeGroup.created_by,
-      isGroupAdmin
+      isGroupAdmin,
     );
 
     if (!check.canModify) {
-      alert(`Cannot edit expense!\n\n${check.reason}`);
+      toast.warning(
+        check.reason || "This expense is locked.",
+        "Cannot edit expense",
+      );
       return;
     }
 
@@ -500,19 +749,27 @@ export function App() {
     }
 
     let { error } = await supabase
-      .from('expenses')
+      .from("expenses")
       .update(payload)
-      .eq('id', id);
+      .eq("id", id);
 
-    if (error && error.message?.toLowerCase().includes('column "items" does not exist') && payload.items) {
+    if (
+      error &&
+      error.message?.toLowerCase().includes('column "items" does not exist') &&
+      payload.items
+    ) {
       delete payload.items;
-      const retry = await supabase.from('expenses').update(payload).eq('id', id);
+      const retry = await supabase
+        .from("expenses")
+        .update(payload)
+        .eq("id", id);
       error = retry.error;
     }
 
     if (error) {
-      alert(`Failed to update expense: ${error.message}`);
+      toast.error(error.message, "Failed to update expense");
     } else {
+      toast.success("Expense updated!");
       setEditingExpense(null);
       setIsAddExpenseModalOpen(false);
       loadGroupData();
@@ -532,11 +789,14 @@ export function App() {
       settlements,
       currentUserProfile?.id,
       activeGroup?.created_by,
-      isGroupAdmin
+      isGroupAdmin,
     );
 
     if (!check.canModify) {
-      alert(`Cannot delete expense!\n\n${check.reason}\n\nTo clean old records, use 'Reset Ledger' or 'Consolidate & Carry Forward' in Flat Settings.`);
+      toast.warning(
+        `${check.reason}\n\nTo clean old records, use 'Reset Ledger' or 'Consolidate & Carry Forward' in Flat Settings.`,
+        "Cannot delete expense",
+      );
       return;
     }
 
@@ -548,9 +808,9 @@ export function App() {
 
     try {
       const { data, error } = await supabase
-        .from('expenses')
+        .from("expenses")
         .delete()
-        .eq('id', id)
+        .eq("id", id)
         .select();
 
       if (error) {
@@ -558,14 +818,16 @@ export function App() {
       }
 
       if (!data || data.length === 0) {
-        throw new Error('Expense could not be deleted. You might not have permission to delete this expense.');
+        throw new Error(
+          "Expense could not be deleted. You might not have permission to delete this expense.",
+        );
       }
 
       // Sync all group data & balances
       await loadGroupData();
     } catch (err: any) {
-      console.error('Failed to delete expense:', err);
-      alert(`Could not delete expense: ${err.message || 'Unknown error'}`);
+      console.error("Failed to delete expense:", err);
+      toast.error(err.message || "Unknown error", "Could not delete expense");
       // Rollback optimistic removal
       setExpenses(previousExpenses);
       await loadGroupData();
@@ -576,56 +838,129 @@ export function App() {
     if (!activeGroup || !currentUserProfile) return;
 
     if (!isGroupAdmin) {
-      throw new Error('Only the Flat Admin can reset the ledger.');
+      throw new Error("Only the Flat Admin can reset the ledger.");
     }
 
     const res = await resetGroupLedger(activeGroup.id);
     if (!res.success) {
-      throw new Error(res.error || 'Failed to reset ledger.');
+      throw new Error(res.error || "Failed to reset ledger.");
     }
 
     await loadGroupData();
-    alert(`Ledger for "${activeGroup.name}" has been reset! All flatmates start clean at ₹0.`);
+    toast.success(
+      `Ledger for "${activeGroup.name}" reset! Everyone starts clean at ₹0.`,
+      "Clean Slate Complete",
+    );
   };
 
   const handleConsolidateLedger = async () => {
     if (!activeGroup || !currentUserProfile) return;
 
     if (!isGroupAdmin) {
-      throw new Error('Only the Flat Admin can consolidate the ledger.');
+      throw new Error("Only the Flat Admin can consolidate the ledger.");
     }
 
-    const todayStr = new Date().toISOString().split('T')[0];
+    const todayStr = new Date().toISOString().split("T")[0];
     const carryForwards = simplifiedDebts.map((debt) => {
       const debtor = groupMembers.find((m) => m.id === debt.from);
       const creditor = groupMembers.find((m) => m.id === debt.to);
       return {
-        title: `Carry Forward: ${debtor?.name || 'Flatmate'} owes ${creditor?.name || 'Flatmate'}`,
+        title: `Carry Forward: ${debtor?.name || "Flatmate"} owes ${creditor?.name || "Flatmate"}`,
         amount: Math.round(debt.amount * 100) / 100,
-        category: 'other',
+        category: "other",
         paid_by: debt.to,
         split_among: [debt.from],
         date: todayStr,
-        note: 'Consolidated opening balance carried forward from previous cycle',
+        note: "Consolidated opening balance carried forward from previous cycle",
       };
     });
 
     const res = await consolidateGroupLedger(activeGroup.id, carryForwards);
     if (!res.success) {
-      throw new Error(res.error || 'Failed to consolidate ledger.');
+      throw new Error(res.error || "Failed to consolidate ledger.");
     }
 
     await loadGroupData();
-    alert(
-      `Ledger consolidated successfully!\n\nPast history archived and ${res.insertedCount ?? carryForwards.length} carry-forward records created.`
+    toast.success(
+      `Past history archived and ${res.insertedCount ?? carryForwards.length} carry-forward records created.`,
+      "Ledger Consolidated",
     );
+  };
+
+  const handleTransferAdmin = async (newAdminUserId: string) => {
+    if (!activeGroup || !currentUserProfile) return;
+    if (!isGroupAdmin) {
+      throw new Error("Only the current Flat Admin can transfer admin rights.");
+    }
+
+    const res = await transferGroupAdmin(activeGroup.id, newAdminUserId);
+    if (!res.success) {
+      throw new Error(res.error || "Failed to transfer admin rights.");
+    }
+
+    const newAdmin = groupMembers.find((m) => m.id === newAdminUserId);
+    setActiveGroup((prev) =>
+      prev ? { ...prev, created_by: newAdminUserId } : prev,
+    );
+    await loadUserGroups();
+    await loadGroupData();
+    toast.success(
+      `${newAdmin?.name || "Flatmate"} is now the Flat Admin.`,
+      "Admin Transferred",
+    );
+  };
+
+  const handleDeleteFlat = async () => {
+    if (!activeGroup || !currentUserProfile) return;
+    if (!isGroupAdmin) {
+      throw new Error("Only the Flat Admin can delete this flat.");
+    }
+
+    const deletedName = activeGroup.name;
+    const res = await deleteGroup(activeGroup.id);
+    if (!res.success) {
+      throw new Error(res.error || "Failed to delete flat.");
+    }
+
+    localStorage.removeItem("chillara_active_group_id");
+    setActiveGroup(null);
+    setExpenses([]);
+    setSettlements([]);
+    setGroupMembers([]);
+    await loadUserGroups();
+    toast.success(
+      `"${deletedName}" has been permanently deleted.`,
+      "Flat Deleted",
+    );
+  };
+
+  const handleDeleteAccount = async () => {
+    const res = await deleteMyAccount();
+    if (!res.success) {
+      throw new Error(res.error || "Failed to delete account.");
+    }
+
+    const supabase = getSupabaseClient();
+    if (supabase) {
+      await supabase.auth.signOut().catch(() => {});
+    }
+    localStorage.removeItem("chillara_active_group_id");
+    setUser(null);
+    setCurrentUserProfile(null);
+    setActiveGroup(null);
+    setUserGroups([]);
+    setGroupMembers([]);
+    setExpenses([]);
+    setSettlements([]);
+    setIsSettingsModalOpen(false);
+    toast.success("Your account has been permanently deleted.");
   };
 
   const handleRequestSettlement = async (
     payerId: string,
     receiverId: string,
     amount: number,
-    note?: string
+    note?: string,
   ) => {
     if (!activeGroup || !currentUserProfile) return;
 
@@ -634,29 +969,30 @@ export function App() {
       receiverId,
       amount,
       currentUserId: currentUserProfile.id,
-      mode: 'REQUEST',
+      mode: "REQUEST",
     });
 
     if (!check.valid) {
-      alert(check.error || 'Invalid settlement parameters.');
+      toast.warning(check.error || "Invalid settlement parameters.");
       return;
     }
 
     const supabase = getSupabaseClient();
     if (!supabase) return;
 
-    const { error } = await supabase.from('settlements').insert({
+    const { error } = await supabase.from("settlements").insert({
       group_id: activeGroup.id,
       payer_id: payerId,
       receiver_id: receiverId,
       amount: check.cleanAmount,
-      status: 'PENDING',
+      status: "PENDING",
       note: sanitizeNote(note),
     });
 
     if (error) {
-      alert(`Could not request settlement: ${error.message}`);
+      toast.error(error.message, "Could not request settlement");
     } else {
+      toast.success("Payment confirmation request sent!");
       loadGroupData();
     }
   };
@@ -665,7 +1001,7 @@ export function App() {
     payerId: string,
     receiverId: string,
     amount: number,
-    note?: string
+    note?: string,
   ) => {
     if (!activeGroup || !currentUserProfile) return;
 
@@ -674,30 +1010,31 @@ export function App() {
       receiverId,
       amount,
       currentUserId: currentUserProfile.id,
-      mode: 'DIRECT',
+      mode: "DIRECT",
     });
 
     if (!check.valid) {
-      alert(check.error || 'Invalid settlement parameters.');
+      toast.warning(check.error || "Invalid settlement parameters.");
       return;
     }
 
     const supabase = getSupabaseClient();
     if (!supabase) return;
 
-    const { error } = await supabase.from('settlements').insert({
+    const { error } = await supabase.from("settlements").insert({
       group_id: activeGroup.id,
       payer_id: payerId,
       receiver_id: receiverId,
       amount: check.cleanAmount,
-      status: 'CONFIRMED',
+      status: "CONFIRMED",
       note: sanitizeNote(note),
       settled_at: new Date().toISOString(),
     });
 
     if (error) {
-      alert(`Could not confirm settlement: ${error.message}`);
+      toast.error(error.message, "Could not confirm settlement");
     } else {
+      toast.success("Settlement recorded as confirmed!");
       loadGroupData();
     }
   };
@@ -706,7 +1043,7 @@ export function App() {
     if (!currentUserProfile) return;
     const target = settlements.find((s) => s.id === settlementId);
     if (target && target.receiverId !== currentUserProfile.id) {
-      alert('Only the receiver can confirm this payment.');
+      toast.warning("Only the receiver can confirm this payment.");
       return;
     }
 
@@ -714,16 +1051,17 @@ export function App() {
     if (!supabase) return;
 
     const { error } = await supabase
-      .from('settlements')
+      .from("settlements")
       .update({
-        status: 'CONFIRMED',
+        status: "CONFIRMED",
         settled_at: new Date().toISOString(),
       })
-      .eq('id', settlementId);
+      .eq("id", settlementId);
 
     if (error) {
-      alert(`Could not confirm settlement: ${error.message}`);
+      toast.error(error.message, "Could not confirm settlement");
     } else {
+      toast.success("Payment confirmed! Balance updated.");
       loadGroupData();
     }
   };
@@ -732,7 +1070,7 @@ export function App() {
     if (!currentUserProfile) return;
     const target = settlements.find((s) => s.id === settlementId);
     if (target && target.receiverId !== currentUserProfile.id) {
-      alert('Only the receiver can reject this payment.');
+      toast.warning("Only the receiver can reject this payment.");
       return;
     }
 
@@ -740,13 +1078,14 @@ export function App() {
     if (!supabase) return;
 
     const { error } = await supabase
-      .from('settlements')
-      .update({ status: 'REJECTED' })
-      .eq('id', settlementId);
+      .from("settlements")
+      .update({ status: "REJECTED" })
+      .eq("id", settlementId);
 
     if (error) {
-      alert(`Could not reject settlement: ${error.message}`);
+      toast.error(error.message, "Could not reject settlement");
     } else {
+      toast.info("Payment marked as not received.");
       loadGroupData();
     }
   };
@@ -757,17 +1096,27 @@ export function App() {
     // Restriction: Cannot remove member if debts/credits remain or pending approvals exist
     const status = getMemberUnsettledStatus(memberId, balances, settlements);
     if (!status.canLeave) {
-      alert(`Cannot remove ${memberName}!\n\n${status.reason}`);
+      toast.warning(
+        status.reason || "Settle all dues first.",
+        `Cannot remove ${memberName}`,
+      );
       return;
     }
 
-    if (confirm(`Are you sure you want to remove ${memberName} from "${activeGroup.name}"? Their account has ₹0 dues.`)) {
-      const res = await removeMemberFromGroup(activeGroup.id, memberId);
-      if (res.success) {
-        loadGroupData();
-      } else {
-        alert(`Failed to remove member: ${res.error || 'Please try again.'}`);
-      }
+    const ok = await confirmDialog({
+      title: `Remove ${memberName}?`,
+      message: `Are you sure you want to remove ${memberName} from "${activeGroup.name}"? Their account has ₹0 dues.`,
+      confirmLabel: "Remove Member",
+      tone: "danger",
+    });
+    if (!ok) return;
+
+    const res = await removeMemberFromGroup(activeGroup.id, memberId);
+    if (res.success) {
+      toast.success(`${memberName} removed from "${activeGroup.name}".`);
+      loadGroupData();
+    } else {
+      toast.error(res.error || "Please try again.", "Failed to remove member");
     }
   };
 
@@ -776,45 +1125,86 @@ export function App() {
 
     // Creator / Admin logic
     if (isGroupAdmin) {
-      if (groupMembers.length === 1) {
+      if (approvedMembers.length <= 1) {
         // Enforce debts check even for sole member
-        const status = getMemberUnsettledStatus(currentUserProfile.id, balances, settlements);
+        const status = getMemberUnsettledStatus(
+          currentUserProfile.id,
+          balances,
+          settlements,
+        );
         if (!status.canLeave) {
-          alert(`Cannot exit flat!\n\n${status.reason}`);
+          toast.warning(
+            status.reason || "Settle all dues first.",
+            "Cannot exit flat",
+          );
           return;
         }
 
-        if (confirm(`You are the admin and sole member in "${activeGroup.name}". Do you want to leave and remove this group?`)) {
-          const res = await removeMemberFromGroup(activeGroup.id, currentUserProfile.id);
-          if (res.success) {
-            await loadUserGroups();
-            setIsSettingsModalOpen(false);
-          } else {
-            alert(`Failed to leave flat: ${res.error || 'Please try again.'}`);
-          }
+        const ok = await confirmDialog({
+          title: `Delete "${activeGroup.name}"?`,
+          message: `You are the admin and sole member in "${activeGroup.name}". Do you want to leave and permanently delete this flat?`,
+          confirmLabel: "Leave & Delete Flat",
+          tone: "danger",
+        });
+        if (!ok) return;
+
+        const res = await deleteGroup(activeGroup.id);
+        if (res.success) {
+          localStorage.removeItem("chillara_active_group_id");
+          setActiveGroup(null);
+          await loadUserGroups();
+          setIsSettingsModalOpen(false);
+          toast.success(`"${activeGroup.name}" deleted.`);
+        } else {
+          toast.error(
+            res.error || "Please try again.",
+            "Failed to delete flat",
+          );
         }
         return;
       } else {
-        alert('As the group creator/admin, you cannot exit the flat while other flatmates are still in it.');
+        toast.warning(
+          "Transfer admin rights to another flatmate in Flat Management before exiting.",
+        );
         return;
       }
     }
 
     // Restriction: Cannot exit flat if debts/credits remain
-    const status = getMemberUnsettledStatus(currentUserProfile.id, balances, settlements);
+    const status = getMemberUnsettledStatus(
+      currentUserProfile.id,
+      balances,
+      settlements,
+    );
     if (!status.canLeave) {
-      alert(`Cannot exit flat!\n\n${status.reason}`);
+      toast.warning(
+        status.reason || "Settle all dues first.",
+        "Cannot exit flat",
+      );
       return;
     }
 
-    if (confirm(`Are you sure you want to exit "${activeGroup.name}"? Your dues are 100% settled.`)) {
-      const res = await removeMemberFromGroup(activeGroup.id, currentUserProfile.id);
-      if (res.success) {
-        await loadUserGroups();
-        setIsSettingsModalOpen(false);
-      } else {
-        alert(`Failed to exit group: ${res.error || 'Please try again.'}`);
-      }
+    const ok = await confirmDialog({
+      title: `Exit "${activeGroup.name}"?`,
+      message:
+        "Your dues are 100% settled. Are you sure you want to leave this flat?",
+      confirmLabel: "Exit Flat",
+      tone: "danger",
+    });
+    if (!ok) return;
+
+    const res = await removeMemberFromGroup(
+      activeGroup.id,
+      currentUserProfile.id,
+    );
+    if (res.success) {
+      localStorage.removeItem("chillara_active_group_id");
+      setActiveGroup(null);
+      await loadUserGroups();
+      setIsSettingsModalOpen(false);
+      toast.success(`You left "${activeGroup.name}".`);
+    } else {
+      toast.error(res.error || "Please try again.", "Failed to exit group");
     }
   };
 
@@ -839,9 +1229,12 @@ export function App() {
       <div className="min-h-screen bg-[#0B0F19] text-white flex items-center justify-center p-4">
         <div className="max-w-md p-6 bg-slate-900 border border-amber-500/30 rounded-3xl text-center space-y-3">
           <div className="text-3xl">⚠️</div>
-          <h2 className="text-lg font-bold text-white">Database Not Configured</h2>
+          <h2 className="text-lg font-bold text-white">
+            Database Not Configured
+          </h2>
           <p className="text-xs text-slate-400">
-            Please configure VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY in your environment (.env).
+            Please configure VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY in
+            your environment (.env).
           </p>
         </div>
       </div>
@@ -849,7 +1242,10 @@ export function App() {
   }
 
   // 2. Loading Auth & Group State (Only during initial bootstrap when no group is loaded yet)
-  if (authLoading || (user && groupsLoading && !activeGroup && userGroups.length === 0)) {
+  if (
+    authLoading ||
+    (user && groupsLoading && !activeGroup && userGroups.length === 0)
+  ) {
     return (
       <div className="min-h-screen bg-[#0B0F19] text-white flex items-center justify-center p-4">
         <div className="flex flex-col items-center gap-3">
@@ -859,6 +1255,31 @@ export function App() {
           </span>
         </div>
       </div>
+    );
+  }
+
+  // 2.5 Password Recovery Mode (from email reset link)
+  if (isPasswordRecovery) {
+    return (
+      <Suspense
+        fallback={
+          <div className="min-h-screen bg-[#0B0F19] flex items-center justify-center">
+            <Loader2 className="w-7 h-7 animate-spin text-amber-400" />
+          </div>
+        }
+      >
+        <ResetPasswordModal
+          onComplete={() => {
+            setIsPasswordRecovery(false);
+            toast.success("Password updated successfully!");
+          }}
+          onCancel={async () => {
+            window.history.replaceState({}, "", window.location.pathname);
+            setIsPasswordRecovery(false);
+            await handleSignOut();
+          }}
+        />
+      </Suspense>
     );
   }
 
@@ -882,10 +1303,12 @@ export function App() {
         initialInviteCode={urlInviteCode}
         existingGroups={userGroups}
         activeGroupId={activeGroup?.id}
-        onCancel={activeGroup ? () => setIsGroupOnboardingOpen(false) : undefined}
+        onCancel={
+          activeGroup ? () => setIsGroupOnboardingOpen(false) : undefined
+        }
         onGroupSelected={(group, isPendingJoin = false) => {
           setActiveGroup(group);
-          localStorage.setItem('chillara_active_group_id', group.id);
+          localStorage.setItem("chillara_active_group_id", group.id);
           setIsGroupOnboardingOpen(false);
           if (currentUserProfile) {
             setGroupMembers([
@@ -896,8 +1319,8 @@ export function App() {
                 avatar: currentUserProfile.avatar,
                 upi_id: currentUserProfile.upi_id,
                 phone: currentUserProfile.phone,
-                role: isPendingJoin ? 'MEMBER' : 'ADMIN',
-                status: isPendingJoin ? 'PENDING' : 'APPROVED',
+                role: isPendingJoin ? "MEMBER" : "ADMIN",
+                status: isPendingJoin ? "PENDING" : "APPROVED",
               },
             ]);
           }
@@ -909,8 +1332,10 @@ export function App() {
   }
 
   // 5. User joined via invite link but is awaiting Flat Admin approval
-  const activeUserMembership = groupMembers.find((m) => m.id === currentUserProfile.id);
-  const isAwaitingApproval = activeUserMembership?.status === 'PENDING';
+  const activeUserMembership = groupMembers.find(
+    (m) => m.id === currentUserProfile.id,
+  );
+  const isAwaitingApproval = activeUserMembership?.status === "PENDING";
 
   if (isAwaitingApproval) {
     return (
@@ -923,9 +1348,14 @@ export function App() {
             <span className="text-[10px] font-bold uppercase tracking-wider px-2.5 py-1 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/30">
               Admin Approval Required
             </span>
-            <h2 className="text-xl font-bold text-white mt-2">Waiting for Flat Admin</h2>
+            <h2 className="text-xl font-bold text-white mt-2">
+              Waiting for Flat Admin
+            </h2>
             <p className="text-xs text-slate-300 mt-1">
-              You joined <strong className="text-amber-300">{activeGroup.name}</strong> using an invite link. The flat admin needs to approve your join request before you can access the flat ledger.
+              You joined{" "}
+              <strong className="text-amber-300">{activeGroup.name}</strong>{" "}
+              using an invite link. The flat admin needs to approve your join
+              request before you can access the flat ledger.
             </p>
           </div>
 
@@ -940,16 +1370,29 @@ export function App() {
 
             <button
               onClick={async () => {
-                if (confirm('Cancel this pending join request?')) {
-                  const res = await removeMemberFromGroup(activeGroup.id, currentUserProfile.id);
-                  if (res.success) {
-                    setActiveGroup(null);
-                    localStorage.removeItem('chillara_active_group_id');
-                    setIsGroupOnboardingOpen(true);
-                    loadUserGroups();
-                  } else {
-                    alert(`Could not cancel join request: ${res.error || 'Please try again.'}`);
-                  }
+                const ok = await confirmDialog({
+                  title: "Cancel Join Request?",
+                  message: "Cancel this pending request to join the flat?",
+                  confirmLabel: "Cancel Request",
+                  tone: "danger",
+                });
+                if (!ok) return;
+
+                const res = await removeMemberFromGroup(
+                  activeGroup.id,
+                  currentUserProfile.id,
+                );
+                if (res.success) {
+                  setActiveGroup(null);
+                  localStorage.removeItem("chillara_active_group_id");
+                  setIsGroupOnboardingOpen(true);
+                  loadUserGroups();
+                  toast.info("Join request cancelled.");
+                } else {
+                  toast.error(
+                    res.error || "Please try again.",
+                    "Could not cancel join request",
+                  );
                 }
               }}
               className="w-full py-2.5 px-4 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 font-bold text-xs transition-all border border-rose-500/20 active:scale-95"
@@ -960,7 +1403,7 @@ export function App() {
             <button
               onClick={() => {
                 setActiveGroup(null);
-                localStorage.removeItem('chillara_active_group_id');
+                localStorage.removeItem("chillara_active_group_id");
                 setIsGroupOnboardingOpen(true);
               }}
               className="w-full py-2.5 px-4 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-xs transition-all border border-white/5 active:scale-95"
@@ -1004,7 +1447,7 @@ export function App() {
         activeGroupId={activeGroup?.id}
         onGroupSelected={(group, isPendingJoin = false) => {
           setActiveGroup(group);
-          localStorage.setItem('chillara_active_group_id', group.id);
+          localStorage.setItem("chillara_active_group_id", group.id);
           setIsGroupOnboardingOpen(false);
           if (currentUserProfile) {
             setGroupMembers([
@@ -1015,8 +1458,8 @@ export function App() {
                 avatar: currentUserProfile.avatar,
                 upi_id: currentUserProfile.upi_id,
                 phone: currentUserProfile.phone,
-                role: isPendingJoin ? 'MEMBER' : 'ADMIN',
-                status: isPendingJoin ? 'PENDING' : 'APPROVED',
+                role: isPendingJoin ? "MEMBER" : "ADMIN",
+                status: isPendingJoin ? "PENDING" : "APPROVED",
               },
             ]);
           }
@@ -1035,7 +1478,9 @@ export function App() {
         <div className="bg-gradient-to-r from-amber-500 to-yellow-400 text-slate-950 px-4 py-2.5 flex items-center justify-between gap-3 text-xs font-bold shadow-md">
           <div className="flex items-center gap-2">
             <Smartphone className="w-4 h-4 shrink-0" />
-            <span>Install ChillaraLekka on your home screen for quick daily access!</span>
+            <span>
+              Install ChillaraLekka on your home screen for quick daily access!
+            </span>
           </div>
           <div className="flex items-center gap-2">
             <button
@@ -1059,6 +1504,7 @@ export function App() {
       <Header
         currentUser={currentUserProfile}
         currentGroup={activeGroup}
+        isAdmin={isGroupAdmin}
         onOpenSettings={() => setIsSettingsModalOpen(true)}
         onOpenInvite={() => setIsInviteModalOpen(true)}
         onSwitchGroup={() => setIsGroupOnboardingOpen(true)}
@@ -1068,7 +1514,7 @@ export function App() {
       <HeroDuesBanner
         activeUser={currentUserProfile}
         balance={activeUserBalance}
-        onGoToSettle={() => setActiveTab('settlements')}
+        onGoToSettle={() => setActiveTab("settlements")}
         onAddExpense={() => {
           setEditingExpense(null);
           setIsAddExpenseModalOpen(true);
@@ -1077,7 +1523,7 @@ export function App() {
 
       {/* Two-Way Handshake & Admin Join Approvals Bar */}
       <PendingApprovalsBar
-        pendingSettlements={settlements.filter((s) => s.status === 'PENDING')}
+        pendingSettlements={settlements.filter((s) => s.status === "PENDING")}
         roommates={approvedMembers}
         activeUser={currentUserProfile}
         isAdmin={isGroupAdmin}
@@ -1109,7 +1555,7 @@ export function App() {
           </div>
         ) : (
           <>
-            {activeTab === 'expenses' && (
+            {activeTab === "expenses" && (
               <ExpenseList
                 expenses={expenses}
                 roommates={approvedMembers}
@@ -1130,7 +1576,7 @@ export function App() {
               />
             )}
 
-            {activeTab === 'settlements' && (
+            {activeTab === "settlements" && (
               <SettlementsView
                 simplifiedDebts={simplifiedDebts}
                 settlements={settlements}
@@ -1143,17 +1589,25 @@ export function App() {
               />
             )}
 
-            {activeTab === 'analytics' && (
-              <AnalyticsView
-                expenses={expenses}
-                roommates={approvedMembers}
-                balances={balances}
-                totalSpend={totalHouseholdSpend}
-                categoryTotals={categoryTotals}
-              />
+            {activeTab === "analytics" && (
+              <Suspense
+                fallback={
+                  <div className="py-12 flex items-center justify-center">
+                    <Loader2 className="w-6 h-6 animate-spin text-amber-400" />
+                  </div>
+                }
+              >
+                <AnalyticsView
+                  groupName={activeGroup.name}
+                  expenses={expenses}
+                  roommates={approvedMembers}
+                  balances={balances}
+                  activityLogs={activityLogs}
+                />
+              </Suspense>
             )}
 
-            {activeTab === 'roommates' && (
+            {activeTab === "roommates" && (
               <RoommatesView
                 currentGroup={activeGroup}
                 roommates={approvedMembers}
@@ -1192,73 +1646,85 @@ export function App() {
         </button>
       </div>
 
-      {/* Add / Edit Expense Modal */}
-      <AddExpenseModal
-        isOpen={isAddExpenseModalOpen}
-        onClose={() => {
-          setEditingExpense(null);
-          setIsAddExpenseModalOpen(false);
-        }}
-        roommates={approvedMembers}
-        activeUserId={currentUserProfile.id}
-        initialExpense={editingExpense}
-        onSaveExpense={(data) => {
-          if (editingExpense) {
-            handleUpdateExpense(editingExpense.id, data);
-          } else {
-            handleAddExpense(data);
-          }
-        }}
-        onOpenReceiptScanner={() => {
-          setIsAddExpenseModalOpen(false);
-          setIsReceiptScannerOpen(true);
-        }}
-      />
+      {/* Lazy-Loaded Modals */}
+      <Suspense fallback={null}>
+        {isAddExpenseModalOpen && (
+          <AddExpenseModal
+            key={editingExpense?.id ?? "new-expense"}
+            isOpen={isAddExpenseModalOpen}
+            onClose={() => {
+              setEditingExpense(null);
+              setIsAddExpenseModalOpen(false);
+            }}
+            roommates={approvedMembers}
+            activeUserId={currentUserProfile.id}
+            initialExpense={editingExpense}
+            onSaveExpense={(data) => {
+              if (editingExpense) {
+                handleUpdateExpense(editingExpense.id, data);
+              } else {
+                handleAddExpense(data);
+              }
+            }}
+            onOpenReceiptScanner={() => {
+              setIsAddExpenseModalOpen(false);
+              setIsReceiptScannerOpen(true);
+            }}
+          />
+        )}
 
-      {/* Supermarket Receipt Scanner Modal (Gemini 1.5 Flash Vision) */}
-      <ReceiptScannerModal
-        isOpen={isReceiptScannerOpen}
-        onClose={() => setIsReceiptScannerOpen(false)}
-        roommates={approvedMembers}
-        activeUserId={currentUserProfile.id}
-        onSaveExpense={handleAddExpense}
-      />
+        {isReceiptScannerOpen && (
+          <ReceiptScannerModal
+            isOpen={isReceiptScannerOpen}
+            onClose={() => setIsReceiptScannerOpen(false)}
+            roommates={approvedMembers}
+            activeUserId={currentUserProfile.id}
+            onSaveExpense={handleAddExpense}
+          />
+        )}
 
-      {/* Settings & Profile Modal */}
-      <SettingsModal
-        isOpen={isSettingsModalOpen}
-        onClose={() => setIsSettingsModalOpen(false)}
-        currentUser={currentUserProfile}
-        currentGroup={activeGroup}
-        isAdmin={isGroupAdmin}
-        members={approvedMembers}
-        balances={balances}
-        settlements={settlements}
-        simplifiedDebts={simplifiedDebts}
-        totalExpensesCount={expenses.length}
-        onUpdateCurrentUser={(updated) => setCurrentUserProfile(updated)}
-        onRefreshGroupMembers={loadGroupData}
-        onOpenInviteModal={() => {
-          setIsSettingsModalOpen(false);
-          setIsInviteModalOpen(true);
-        }}
-        onSignOut={handleSignOut}
-        onOpenCreateOrJoinGroup={() => {
-          setIsSettingsModalOpen(false);
-          setIsGroupOnboardingOpen(true);
-        }}
-        onRemoveMember={handleRemoveMember}
-        onLeaveGroup={handleLeaveGroup}
-        onResetLedger={handleResetLedger}
-        onConsolidateLedger={handleConsolidateLedger}
-      />
+        {isSettingsModalOpen && (
+          <SettingsModal
+            isOpen={isSettingsModalOpen}
+            onClose={() => setIsSettingsModalOpen(false)}
+            currentUser={currentUserProfile}
+            currentUserEmail={user.email}
+            currentGroup={activeGroup}
+            isAdmin={isGroupAdmin}
+            members={approvedMembers}
+            balances={balances}
+            settlements={settlements}
+            simplifiedDebts={simplifiedDebts}
+            totalExpensesCount={expenses.length}
+            onUpdateCurrentUser={(updated) => setCurrentUserProfile(updated)}
+            onRefreshGroupMembers={loadGroupData}
+            onOpenInviteModal={() => {
+              setIsSettingsModalOpen(false);
+              setIsInviteModalOpen(true);
+            }}
+            onSignOut={handleSignOut}
+            onOpenCreateOrJoinGroup={() => {
+              setIsSettingsModalOpen(false);
+              setIsGroupOnboardingOpen(true);
+            }}
+            onRemoveMember={handleRemoveMember}
+            onLeaveGroup={handleLeaveGroup}
+            onResetLedger={handleResetLedger}
+            onConsolidateLedger={handleConsolidateLedger}
+            onTransferAdmin={handleTransferAdmin}
+            onDeleteFlat={handleDeleteFlat}
+            onDeleteAccount={handleDeleteAccount}
+          />
+        )}
 
-      {/* Invite Modal */}
-      <InviteModal
-        isOpen={isInviteModalOpen}
-        onClose={() => setIsInviteModalOpen(false)}
-        group={activeGroup}
-      />
+        {isInviteModalOpen && (
+          <InviteModal
+            isOpen={isInviteModalOpen}
+            onClose={() => setIsInviteModalOpen(false)}
+            group={activeGroup}
+          />
+        )}
+      </Suspense>
     </div>
   );
 }

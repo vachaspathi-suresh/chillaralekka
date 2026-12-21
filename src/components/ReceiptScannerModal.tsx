@@ -1,6 +1,8 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useMemo, useRef, useCallback } from 'react';
 import { Roommate, Expense, ReceiptItem } from '../types';
 import { sanitizeText, sanitizeNote, validateAmount } from '../utils/security';
+import { getTodayIsoDate } from '../utils/format';
+import { useEscapeKey } from '../hooks/useEscapeKey';
 import {
   X,
   Camera,
@@ -10,14 +12,10 @@ import {
   AlertCircle,
   Trash2,
   Plus,
-  RefreshCw,
-  ShoppingBag,
   Receipt,
-  Users,
   Search,
   Check,
   FileText,
-  HelpCircle,
   Image as ImageIcon,
 } from 'lucide-react';
 import {
@@ -27,6 +25,7 @@ import {
   ParsedReceiptResult,
 } from '../lib/gemini';
 import { getSupabaseClient } from '../lib/supabase';
+import { useFeedback } from './feedbackContext';
 
 interface ReceiptScannerModalProps {
   isOpen: boolean;
@@ -43,6 +42,7 @@ export const ReceiptScannerModal: React.FC<ReceiptScannerModalProps> = ({
   activeUserId,
   onSaveExpense,
 }) => {
+  const { toast } = useFeedback();
   // Mode / Step: 'INPUT' | 'PROCESSING' | 'REVIEW'
   const [step, setStep] = useState<'INPUT' | 'PROCESSING' | 'REVIEW'>('INPUT');
   const [activeTab, setActiveTab] = useState<'CAMERA' | 'TEXT'>('CAMERA');
@@ -53,7 +53,7 @@ export const ReceiptScannerModal: React.FC<ReceiptScannerModalProps> = ({
 
   // Review & Split state
   const [storeName, setStoreName] = useState('Supermarket');
-  const [billDate, setBillDate] = useState(new Date().toISOString().split('T')[0]);
+  const [billDate, setBillDate] = useState(getTodayIsoDate);
   const [paidBy, setPaidBy] = useState(activeUserId || roommates[0]?.id || '');
   const [receiptTotal, setReceiptTotal] = useState<number>(0);
   const [items, setItems] = useState<ReceiptItem[]>([]);
@@ -64,19 +64,14 @@ export const ReceiptScannerModal: React.FC<ReceiptScannerModalProps> = ({
   const cameraInputRef = useRef<HTMLInputElement>(null);
   const galleryInputRef = useRef<HTMLInputElement>(null);
 
-  // Initialize
-  useEffect(() => {
-    if (isOpen && activeUserId) {
-      setPaidBy(activeUserId);
-    }
-  }, [isOpen, activeUserId]);
-
   // Reset modal on close
-  const handleClose = () => {
+  const handleClose = useCallback(() => {
     setStep('INPUT');
     setErrorMessage(null);
     onClose();
-  };
+  }, [onClose]);
+
+  useEscapeKey(isOpen, handleClose);
 
   // Helper to load parsed result into Review state
   const loadParsedResult = (result: ParsedReceiptResult) => {
@@ -360,7 +355,7 @@ export const ReceiptScannerModal: React.FC<ReceiptScannerModalProps> = ({
   // Final Master Expense Save
   const handleSaveMasterExpense = () => {
     if (items.length === 0) {
-      alert('Cannot save an empty receipt. Please add at least 1 item.');
+      toast.warning('Cannot save an empty receipt. Please add at least 1 item.');
       return;
     }
 
@@ -374,7 +369,7 @@ export const ReceiptScannerModal: React.FC<ReceiptScannerModalProps> = ({
     const finalAmount = receiptTotal > 0 ? receiptTotal : itemsSum;
     const amtCheck = validateAmount(finalAmount);
     if (!amtCheck.valid) {
-      alert(amtCheck.error);
+      toast.warning(amtCheck.error || 'Please enter a valid receipt amount.');
       return;
     }
 
@@ -459,8 +454,17 @@ export const ReceiptScannerModal: React.FC<ReceiptScannerModalProps> = ({
   );
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/80 backdrop-blur-md animate-in fade-in duration-200">
-      <div className="relative w-full max-w-2xl bg-slate-900 border border-white/10 rounded-3xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh]">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/80 backdrop-blur-md animate-in fade-in duration-200"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Supermarket Bill Scanner"
+      onClick={handleClose}
+    >
+      <div
+        className="relative w-full max-w-2xl bg-slate-900 border border-white/10 rounded-3xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh]"
+        onClick={(e) => e.stopPropagation()}
+      >
         {/* Top Header */}
         <div className="px-4 py-3 sm:px-5 sm:py-4 border-b border-white/10 flex items-center justify-between bg-slate-850/90 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0 flex-1">
@@ -484,7 +488,9 @@ export const ReceiptScannerModal: React.FC<ReceiptScannerModalProps> = ({
 
           {/* Close Button */}
           <button
+            type="button"
             onClick={handleClose}
+            aria-label="Close receipt scanner"
             className="p-1.5 rounded-xl text-slate-400 hover:text-white hover:bg-slate-800 transition-colors shrink-0 ml-2"
           >
             <X className="w-5 h-5" />

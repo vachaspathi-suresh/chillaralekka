@@ -100,7 +100,17 @@ async function invokeParseReceipt(payload: {
   });
 
   if (error) {
-    throw new Error(error.message || 'Error processing receipt via server.');
+    let message = error.message || 'Error processing receipt via server.';
+    try {
+      const ctx = (error as any).context;
+      if (ctx && typeof ctx.json === 'function') {
+        const body = await ctx.json();
+        if (body?.error) message = body.error;
+      }
+    } catch {
+      // fall back to generic error.message
+    }
+    throw new Error(message);
   }
 
   if (!data) {

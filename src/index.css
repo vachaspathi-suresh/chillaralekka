@@ -67,3 +67,31 @@
   -ms-overflow-style: none;
   scrollbar-width: none;
 }
+
+/* Print / Save PDF statement styling */
+@media print {
+  body {
+    background: #ffffff !important;
+    color: #0f172a !important;
+  }
+  header,
+  nav,
+  .no-print {
+    display: none !important;
+  }
+  .glass-panel,
+  .glass-card {
+    background: #ffffff !important;
+    border-color: #cbd5e1 !important;
+    box-shadow: none !important;
+    color: #0f172a !important;
+  }
+  .text-white,
+  .text-slate-200,
+  .text-slate-300 {
+    color: #0f172a !important;
+  }
+  .text-slate-400 {
+    color: #475569 !important;
+  }
+}

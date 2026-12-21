@@ -13,10 +13,10 @@ import {
   Sparkles,
   XCircle,
   CreditCard,
-  Shield,
   Lock,
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
+import { useFeedback } from './feedbackContext';
 
 interface SettlementsViewProps {
   simplifiedDebts: SimplifiedDebt[];
@@ -39,6 +39,7 @@ export const SettlementsView: React.FC<SettlementsViewProps> = ({
   onConfirmSettlement,
   onRejectSettlement,
 }) => {
+  const { toast } = useFeedback();
   const [customPayModal, setCustomPayModal] = useState<{
     isOpen: boolean;
     payerId: string;
@@ -74,7 +75,7 @@ export const SettlementsView: React.FC<SettlementsViewProps> = ({
     e.preventDefault();
     const amtCheck = validateAmount(settleAmount);
     if (!amtCheck.valid) {
-      alert(amtCheck.error || 'Please enter a valid amount.');
+      toast.warning(amtCheck.error || 'Please enter a valid amount.');
       return;
     }
 
